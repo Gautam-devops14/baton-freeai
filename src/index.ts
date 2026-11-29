@@ -10,6 +10,7 @@ import { providerOrder } from "./services/orchestrator.js";
 import { DEFAULT_TIMEOUT_MS } from "./providers/client.js";
 import { forgetProviderMemory, snapshotMemory } from "./providers/memory.js";
 import { snapshotCircuits } from "./providers/circuitBreaker.js";
+import { serverKeyProviders, withServerKeys } from "./services/serverKeys.js";
 import { recentCalls } from "./providers/trace.js";
 import { GROQ_BASE_URL, GROQ_MODELS } from "./providers/groq.js";
 import { GEMINI_BASE_URL, GEMINI_MODELS } from "./providers/gemini.js";
@@ -92,7 +93,7 @@ export function buildServer(opts: ServerOptions = {}): FastifyInstance {
     reply.raw.on("close", onClose);
     const unregister = req.body.clientRunId ? registerRun(req.body.clientRunId, controller) : () => {};
     try {
-      return await orchestrate({ ...req.body, keys: req.body.keys ?? {} }, store, history, { signal: controller.signal });
+      return await orchestrate({ ...req.body, keys: withServerKeys(req.body.keys) }, store, history, { signal: controller.signal });
     } catch (err) {
       const info = err as OrchestrationErrorInfo;
       const extra = { historyId: info.historyId, executionLogs: info.executionLogs ?? [] };
@@ -148,11 +149,14 @@ export function buildServer(opts: ServerOptions = {}): FastifyInstance {
     });
   });
 
+  // ---- Which providers have a key in the server's .env (names only, never the keys) ----
+  app.get("/api/server-keys", async () => ({ providers: serverKeyProviders() }));
+
   // ---- Test API keys with free requests (no tokens spent) ----
   app.post<{ Body: { keys: OrchestrateRequest["keys"] } }>(
     "/api/keys/test",
     { schema: { body: { type: "object", required: ["keys"], properties: { keys: orchestrateSchema.body.properties.keys } } } },
-    async (req) => ({ results: await testKeys(req.body.keys) }),
+    async (req) => ({ results: await testKeys(withServerKeys(req.body.keys)) }),
   );
 
   // ---- Debug: server configuration and runtime state (never keys or prompts) ----
@@ -337,7 +341,7 @@ export function buildServer(opts: ServerOptions = {}): FastifyInstance {
       const rec = await history.get(req.body.historyId);
       const ctx = rec?.contexts?.find((c) => c.step === req.body.step);
       if (!rec || !ctx) return reply.code(404).send({ status: "error", error: "not_found", message: "No recorded prompt for that run and step." });
-      const keys = Object.fromEntries(Object.entries(req.body.keys ?? {}).map(([k, v]) => [k, typeof v === "string" ? v.trim() || undefined : undefined]));
+      const keys = withServerKeys(req.body.keys);
       const base = targetsFor(keys, rec.taskType, [req.body.provider]).relay[0];
       if (!base) return reply.code(400).send({ status: "error", error: "missing_keys", message: `Add a key for ${req.body.provider} to replay with it.` });
       const model = req.body.model?.trim();
@@ -395,6 +399,12 @@ export function buildServer(opts: ServerOptions = {}): FastifyInstance {
 }
 
 async function main() {
+  // Load .env (keys, settings) if present. Real environment variables win over the file.
+  try {
+    process.loadEnvFile?.(".env");
+  } catch {
+    /* no .env file: fine */
+  }
   const app = buildServer({ logger: true });
   const port = Number(process.env.PORT ?? 3000);
   const host = process.env.HOST ?? "0.0.0.0";

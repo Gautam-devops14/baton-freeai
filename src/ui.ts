@@ -553,7 +553,10 @@ export const UI_HTML = /* html */ `<!doctype html>
   // On by default: keys survive server restarts and reloads. Only off if the user unticked it ("0").
   let remember = store.get("baton.remember") !== "0";
   if (remember) for (const [k] of KEY_FIELDS) keys[k] = store.get("baton." + k) || "";
-  const keyCount = () => KEY_FIELDS.filter(([k]) => keys[k].trim()).length;
+  // Providers whose key lives in the server's .env (names only; the keys never reach the browser).
+  let serverKeySet = new Set();
+  const keyCount = () => KEY_FIELDS.filter(([k]) => keys[k].trim() || serverKeySet.has(k)).length;
+  fetch("/api/server-keys").then((r) => r.json()).then((d) => { serverKeySet = new Set(d.providers || []); renderKeyStatus(); }).catch(() => {});
   const keyPayload = () => Object.fromEntries(KEY_FIELDS.map(([k, field]) => [field, keys[k].trim() || undefined]));
 
   function renderKeyStatus() {
@@ -565,7 +568,7 @@ export const UI_HTML = /* html */ `<!doctype html>
     $("keyFields").replaceChildren(...KEY_FIELDS.map(([k, , label, ph, url]) =>
       el("div", { className: "field" },
         el("label", { htmlFor: "key_" + k }, label, el("a", { href: url, target: "_blank", rel: "noopener", textContent: "Get a key" })),
-        el("input", { type: "password", id: "key_" + k, value: keys[k], placeholder: ph, autocomplete: "off" }),
+        el("input", { type: "password", id: "key_" + k, value: keys[k], placeholder: serverKeySet.has(k) ? "Using the key from the server's .env (type here to override)" : ph, autocomplete: "off" }),
         el("div", { className: "keyres", id: "keyres_" + k }))));
     $("remember").checked = remember;
     $("orderTextDlg").textContent = orderSummary();
