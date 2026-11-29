@@ -44,9 +44,10 @@ const CANNED_COMMANDS: Record<string, string> = {
   reset: "Baton is stateless between requests; there is nothing to reset.",
   status: "Baton is online. POST a project description to /api/orchestrate to begin.",
   help:
-    'Send {"userPrompt": "...", "taskType": "code" | "document" | "analysis", "keys": {"groqApiKey": "...", "geminiApiKey": "...", "nvidiaApiKey": "...", "openrouterApiKey": "...", "openaiApiKey": "..."}} ' +
-    "to POST /api/orchestrate. Baton plans the files your project needs, builds them across providers with automatic failover, " +
-    "and returns a downloadUrl for a .zip of the results.",
+    "Describe what you want and Baton builds it, e.g. \"a todo app in one HTML file\", \"an Express API with login\", " +
+    "or \"a Python script that renames photos\". It plans the files, writes them across free AI models (switching automatically " +
+    "when one is busy), checks them, and gives you a Live preview and a .zip. Add your keys in Settings first. " +
+    "Ask follow-ups to change the project; press Stop anytime and Resume later.",
 };
 
 /** Lowercase, collapse whitespace, and drop surrounding/trailing punctuation & emoji. */

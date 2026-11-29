@@ -79,3 +79,14 @@ test("nothing added when the harness is already planned or already in the projec
   const cli = { tasks: tasks("cli.js"), artifacts: {}, metadata: { primaryLanguage: "JavaScript" } };
   assert.deepEqual(ensureHarness(cli), [], "a plain script isn't forced into a server");
 });
+
+test("CLIENT_WEB: root-level game.js + style.css -> index.html mounts both, placed before the script", () => {
+  const ws = { tasks: tasks("style.css", "game.js"), artifacts: {}, metadata: {} };
+  assert.deepEqual(ensureHarness(ws), ["index.html"]);
+  assert.deepEqual(paths(ws), ["style.css", "index.html", "game.js"]);
+  assert.match(ws.tasks[1].title, /style\.css, game\.js/);
+  assert.deepEqual(ws.tasks[2].uses, ["index.html"]);
+  // A Node backend's root JS is not treated as browser code.
+  const node = { tasks: tasks("routes.js", "db.js"), artifacts: {}, metadata: { framework: "Express" } };
+  assert.deepEqual(ensureHarness(node), ["package.json", "server.js"]);
+});

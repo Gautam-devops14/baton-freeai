@@ -265,7 +265,10 @@ export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "
   }
 
   // CLIENT_WEB: styles or browser scripts but no page to open.
-  const front = all.filter((p) => ext(p) === "css" || (FRONT_DIR.test(p) && ["js", "mjs", "ts"].includes(ext(p))));
+  // Browser scripts: anything in public/, static/... and, when this isn't a Node backend or Python app, plain JS files too.
+  const browserJs = (p: string) => ["js", "mjs"].includes(ext(p)) && (FRONT_DIR.test(p) || (!nodeBackend && !pyFiles.length && !/(^|\/)(server|db|database|config)\./i.test(p) && !/\.(test|spec)\./.test(p)));
+  const hasCss = all.some((p) => ext(p) === "css");
+  const front = all.filter((p) => ext(p) === "css" || ((hasCss || FRONT_DIR.test(p)) && browserJs(p)) || (FRONT_DIR.test(p) && ext(p) === "ts"));
   if (front.length && !all.some((p) => ["html", "htm"].includes(ext(p)))) {
     const dir = FRONT_DIR.exec(front[0])?.[0] ?? "";
     const page = `${dir}index.html`;
