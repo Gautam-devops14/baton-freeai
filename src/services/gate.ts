@@ -8,12 +8,15 @@ const CHIT_CHAT_WORDS = [
   "hi", "hello", "hey", "greetings", "yo", "bye", "goodbye", "ok", "okay", "cool", "great", "awesome", "perfect",
   "good (?:morning|afternoon|evening)",
   // small talk
-  "how are (?:you|u)(?: doing)?(?: today)?", "how (?:s|is) it going", "hows it going", "how (?:s|is) everything",
+  "h(?:o)?w (?:are|r|re|ar) (?:you|u|yu|ya|yuo|yo)(?: doing)?(?: today)?", "hru", "how (?:s|is) it going", "hows it going", "how (?:s|is) everything",
   "what s up", "whats up", "wassup", "sup", "what s new",
   // identity
-  "who are (?:you|u)", "what are (?:you|u)", "what is baton", "who made (?:you|u)",
+  "who (?:are|r) (?:you|u|yu)", "what (?:are|r) (?:you|u)", "what is baton", "who made (?:you|u)",
+  // capabilities
+  "what (?:can (?:you|u) do|(?:you|u) can do|do (?:you|u) do)", "what can baton do",
   // thanks and praise
-  "thanks(?: a lot| so much)?", "thank (?:you|u)(?: so much| very much)?", "thx", "ty", "much appreciated",
+  "th(?:a)?nks*(?: a lot| so much)?", "thanx", "thnx", "tnx", "tanks", "thank (?:you|u|yu|ya)(?: so much| very much)?", "thankyou",
+  "thx", "ty", "tysm", "much appreciated",
   "(?:nice|good|great|awesome) (?:job|work)", "well done", "you rock", "love it",
 ];
 const COMMAND_WORDS = ["cancel", "stop", "clear", "status", "reset", "help"];
@@ -25,13 +28,14 @@ const CHIT_CHAT_RE = new RegExp(
 // Exactly one command, optionally slash-prefixed: "status", "/help".
 const COMMAND_RE = new RegExp(`^/?(${COMMAND_WORDS.join("|")})$`);
 
-type Tone = "greeting" | "closing" | "ack" | "smalltalk" | "identity" | "thanks";
+type Tone = "greeting" | "closing" | "ack" | "smalltalk" | "identity" | "thanks" | "capabilities";
 const CANNED_CHIT_CHAT: Record<Tone, string> = {
   greeting: "Hi! Describe a project (code, a document, or an analysis) and Baton will plan and build it.",
   smalltalk: "Doing great and ready to build! Tell me what you'd like to make: an app, a page, a script, a document...",
   identity:
     "I'm Baton: a relay that plans your project and builds it file by file across free AI models (NVIDIA, Groq, Gemini, OpenRouter), " +
     "switching providers automatically when one is busy. Describe what you want to build.",
+  capabilities: "", // filled with the help text below
   thanks: "Glad it helped! Ask for a change or a new project whenever you're ready.",
   closing: "Anytime. Your generated artifacts stay downloadable until the workspace expires.",
   ack: "Got it. Send a project description whenever you're ready.",
@@ -59,8 +63,11 @@ export function normalize(prompt: string): string {
     .trim();
 }
 
+/** Extra forgiveness for small talk only: drop digits ("thanks123"), squeeze repeated letters ("heyyy", "thankssss"). */
+const casual = (text: string) => text.replace(/\d+/g, " ").replace(/([a-z])\1{2,}/g, "$1").replace(/\s+/g, " ").trim();
+
 export function gate(prompt: string): GatedResponse | null {
-  const text = normalize(prompt);
+  const text = casual(normalize(prompt));
   if (!text) return null;
 
   const cmd = COMMAND_RE.exec(text);
@@ -71,16 +78,18 @@ export function gate(prompt: string): GatedResponse | null {
   if (CHIT_CHAT_RE.test(text)) {
     const tone: Tone = /\b(bye|goodbye)\b/.test(text)
       ? "closing"
+      : /\bwhat (can (you|u) do|(you|u) can do|do (you|u) do)\b|what can baton do/.test(text)
+        ? "capabilities"
       : /\b(who|what) are (you|u)\b|what is baton|who made/.test(text)
         ? "identity"
-        : /\bhow (are|s|is)\b|hows it|what s (up|new)|whats up|wassup|\bsup\b/.test(text)
+        : /\bh(o)?w (are|r|re|ar|s|is)\b|\bhru\b|hows it|what s (up|new)|whats up|wassup|\bsup\b/.test(text)
           ? "smalltalk"
-          : /\b(thanks|thank|thx|ty|appreciated|job|work|well done|you rock|love it)\b/.test(text)
+          : /\b(th(a)?nks*|thank|thankyou|thanx|thnx|tnx|tanks|thx|ty|tysm|appreciated|job|work|well done|you rock|love it)\b/.test(text)
             ? "thanks"
             : /^(hi|hello|hey|greetings|yo|good (morning|afternoon|evening))\b/.test(text)
               ? "greeting"
               : "ack";
-    return { status: "gated", kind: "chit_chat", match: text, response: CANNED_CHIT_CHAT[tone] };
+    return { status: "gated", kind: "chit_chat", match: text, response: tone === "capabilities" ? CANNED_COMMANDS.help : CANNED_CHIT_CHAT[tone] };
   }
 
   return null;

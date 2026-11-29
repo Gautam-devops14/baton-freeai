@@ -79,7 +79,7 @@ export function buildTaskPrompt(
     }),
     ...pick.outline.map((p) => {
       const by = originLabel(ws, p);
-      return `=== ${p} === (outline only${by ? `, written by ${by}` : ""}; full text not needed for this step)\n${outlineFile(p, ws.artifacts[p])}`;
+      return `=== ${p} === (outline only${by ? `, written by ${by}` : ""}; full text not needed for this step)\n${outlineFile(p, ws.artifacts[p], pick.outlineChars)}`;
     }),
   ].join("\n");
   const current = ws.artifacts[task.targetArtifact];
@@ -154,8 +154,16 @@ const contextFullChars = () => Number(process.env.BATON_CONTEXT_FULL_CHARS ?? 12
  *  - everything else -> outline
  *  - nothing detected -> full text, newest first, up to BATON_CONTEXT_FULL_CHARS; the rest as outlines
  */
-export function selectContext(ws: BatonWorkspace, task: BatonTask): { full: string[]; outline: string[] } {
+/** Outline size for other files in a follow-up rewrite step: ~150 tokens each. */
+export const FOLLOW_UP_OUTLINE_CHARS = 600;
+
+export function selectContext(ws: BatonWorkspace, task: BatonTask): { full: string[]; outline: string[]; outlineChars?: number } {
   const all = sharedFiles(ws, task);
+  // Follow-up that rewrites an existing file: only that file goes in full (as "Current contents");
+  // every other file is a short interface outline, so rewrite steps stay small (~2,500 input tokens).
+  if (ws.conversation?.length && ws.artifacts[task.targetArtifact] !== undefined) {
+    return { full: [], outline: all, outlineChars: FOLLOW_UP_OUTLINE_CHARS };
+  }
   const deps = new Set(directDependencies(task.targetArtifact, ws.artifacts, task.uses ?? []));
   if (deps.size) return { full: all.filter((p) => deps.has(p)), outline: all.filter((p) => !deps.has(p)) };
   const order = [...all].reverse(); // most recently written first
@@ -220,7 +228,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
           const pick = selectContext(ws, task);
           return [
             ...pick.full.map((p) => contextFile(ws, p)),
-            ...pick.outline.map((p) => ({ ...contextFile(ws, p), mode: "outline" as const, tokens: estimateTokens(outlineFile(p, ws.artifacts[p])) })),
+            ...pick.outline.map((p) => ({ ...contextFile(ws, p), mode: "outline" as const, tokens: estimateTokens(outlineFile(p, ws.artifacts[p], pick.outlineChars)) })),
           ];
         })(),
       },
@@ -251,23 +259,64 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
           const current = ws.artifacts[task.targetArtifact];
           const applied = applyEdits(current, result.content);
           const asFile = extractArtifactBody(result.content, task.targetArtifact);
+          const fuzzyNote = (m?: string[]) => (m?.some((x) => x !== "exact") ? `; ${m.filter((x) => x !== "exact").length} matched loosely` : "");
           if (applied.ok) {
             ws.artifacts[task.targetArtifact] = applied.content!;
-            note = ` (edited in place: ${applied.edits} change${applied.edits === 1 ? "" : "s"})`;
+            note = ` (edited in place: ${applied.edits} change${applied.edits === 1 ? "" : "s"}${fuzzyNote(applied.matches)})`;
             attachBreakdown(ws, task.id, result.model, buildCallBreakdown(result.usage, sections, applied.writtenChars, result.content.length));
           } else if (!/<<<<<<< SEARCH/.test(result.content) && asFile.length >= current.length * 0.6) {
             // The model chose to send the whole new file (allowed for big changes).
             ws.artifacts[task.targetArtifact] = asFile;
             attachBreakdown(ws, task.id, result.model, buildCallBreakdown(result.usage, sections, asFile.length, result.content.length));
           } else {
-            // Edits didn't apply: ask the same model for the full file once (safe fallback).
-            log(ws, task.id, "failover", { ...target, model: result.model }, `edit blocks didn't apply (${applied.error}); asking for the full file instead`, result.usage);
-            attachBreakdown(ws, task.id, result.model, { wasted: result.usage.totalTokens });
-            const full = buildTaskPrompt(ws, task, "full");
-            const retry = await chatCompletion({ ...target, model: result.model, fallbackModels: [] }, full.messages, { ...traceFor(ws, task.id) });
-            ws.artifacts[task.targetArtifact] = extractArtifactBody(retry.content, task.targetArtifact);
-            attachBreakdown(ws, task.id, retry.model, buildCallBreakdown(retry.usage, full.sections, ws.artifacts[task.targetArtifact].length, retry.content.length));
-            result.usage = retry.usage;
+            let done = false;
+            // Some blocks couldn't be placed: keep the ones that applied and ask only for the missing ones
+            // (small reply), instead of throwing the call away and regenerating the whole file.
+            if (applied.failed?.length) {
+              const kept = applied.content ?? current;
+              ws.artifacts[task.targetArtifact] = kept;
+              attachBreakdown(ws, task.id, result.model, buildCallBreakdown(result.usage, sections, applied.writtenChars, result.content.length));
+              log(ws, task.id, "failover", { ...target, model: result.model },
+                `${applied.error}; kept ${applied.edits} applied, asking only for the missing edit${applied.failed.length === 1 ? "" : "s"}`, result.usage);
+              const again = buildTaskPrompt(ws, task, "edit");
+              const missing = applied.failed.map((f) => `Edit ${f.index} (SEARCH not found):\n${f.search}`).join("\n\n");
+              const fixMessages = [
+                again.messages[0],
+                {
+                  role: "user" as const,
+                  content:
+                    `${again.messages[1].content}\n\n## Note\n${applied.edits ? `${applied.edits} of your edits are already applied (the current contents above include them). ` : ""}` +
+                    `These SEARCH blocks did not match the file:\n${missing}\n\nSend SEARCH/REPLACE blocks ONLY for the change(s) still missing, ` +
+                    "copying the SEARCH lines exactly from the current contents.",
+                },
+              ];
+              try {
+                const fix = await chatCompletion({ ...target, model: result.model, fallbackModels: [] }, fixMessages, { ...traceFor(ws, task.id) });
+                const second = applyEdits(kept, fix.content);
+                if (second.ok) {
+                  ws.artifacts[task.targetArtifact] = second.content!;
+                  attachBreakdown(ws, task.id, fix.model, buildCallBreakdown(fix.usage, again.sections, second.writtenChars, fix.content.length));
+                  note = ` (edited in place: ${applied.edits + second.edits} changes, ${second.edits} after a small repair)`;
+                  result.usage = fix.usage;
+                  done = true;
+                } else {
+                  attachBreakdown(ws, task.id, fix.model, { wasted: fix.usage.totalTokens });
+                }
+              } catch (e) {
+                if (isCancelled(e)) throw e;
+              }
+              if (!done) ws.artifacts[task.targetArtifact] = current; // full rewrite starts from the original
+            }
+            if (!done) {
+              // Edits still didn't apply: ask the same model for the full file once (safe fallback).
+              log(ws, task.id, "failover", { ...target, model: result.model }, `edit blocks didn't apply (${applied.error}); asking for the full file instead`, result.usage);
+              if (!applied.failed?.length) attachBreakdown(ws, task.id, result.model, { wasted: result.usage.totalTokens });
+              const full = buildTaskPrompt(ws, task, "full");
+              const retry = await chatCompletion({ ...target, model: result.model, fallbackModels: [] }, full.messages, { ...traceFor(ws, task.id) });
+              ws.artifacts[task.targetArtifact] = extractArtifactBody(retry.content, task.targetArtifact);
+              attachBreakdown(ws, task.id, retry.model, buildCallBreakdown(retry.usage, full.sections, ws.artifacts[task.targetArtifact].length, retry.content.length));
+              result.usage = retry.usage;
+            }
           }
         } else {
           ws.artifacts[task.targetArtifact] = extractArtifactBody(result.content, task.targetArtifact);

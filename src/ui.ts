@@ -1159,6 +1159,7 @@ export const UI_HTML = /* html */ `<!doctype html>
           else if (l.event === "failover" && m.indexOf("circuit open") === 0) add("↷", "dim", (PROVIDER_LABEL[l.provider] || l.provider) + ": " + m.split(";").slice(0, 2).join(";"));
           else if (l.event === "failover" && m.indexOf("rejected, not saved") >= 0) add("✗", "bad", m.split("; passing")[0]);
           else if (l.event === "failover" && m.indexOf("file check failed") === 0) add("↻", "wait", m);
+          else if (l.event === "failover" && m.indexOf("asking only for the missing edit") >= 0) add("↻", "wait", "Some edits didn't match; kept the rest and asked only for the missing ones");
           else if (l.event === "failover" && m.indexOf("passing") >= 0) add("→", "dim", m.slice(m.indexOf(";") + 2));
         }
       },

@@ -42,3 +42,14 @@ test("zero-token gate: casual phrases are answered locally with a fitting canned
     assert.equal(gate(p), null, p);
   }
 });
+
+test("zero-token gate tolerates typos, punctuation and trailing numbers", async () => {
+  const { gate } = await import("../src/services/gate.js");
+  const r = (p: string) => gate(p)?.response ?? "NOT GATED";
+  for (const p of ["how r u", "how r u??", "How are yu", "hw are you", "hru", "how are you?? 2"]) assert.match(r(p), /ready to build/, p);
+  for (const p of ["thanks123", "thanks!!!1", "thnks", "thanx", "thankssss", "thx", "ty", "tysm", "thank u", "Thanks 😊 2"]) assert.match(r(p), /Glad it helped/, p);
+  for (const p of ["what can you do", "What can u do?", "what you can do"]) assert.match(r(p), /Describe what you want/, p);
+  for (const p of ["heyyy", "hiii!!"]) assert.match(r(p), /Describe a project/, p);
+  // Requests still pass through.
+  for (const p of ["thanks, now add 3 buttons", "what can you do with python? build a scraper", "how r u able to make a 2d game"]) assert.equal(gate(p), null, p);
+});

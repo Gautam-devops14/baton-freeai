@@ -174,11 +174,11 @@ test("follow-up: edits the existing project with full context, keeps untouched f
   assert.match(prompts.plan[0], /FOLLOW-UP to an existing project/);
   assert.match(prompts.plan[0], /1\. Student marks app/);
   assert.match(prompts.plan[0], /=== app\.js ===\n\/\* app\.js v1 \*\//);
-  // The app.js step got its current contents to rewrite, plus the other files with who wrote them.
+  // The app.js step got its current contents to rewrite; the other files only as short outlines (follow-up pruning).
   const appStep = prompts.task.find((p) => p.includes("Produce the full contents of `app.js`"))!;
   assert.match(appStep, /## Earlier requests \(oldest first\)\n1\. Student marks app\n\n## Current request\nadd a logo and a delete button/);
   assert.match(appStep, /## Current contents of `app\.js` \(rewrite the WHOLE file/);
-  assert.match(appStep, /=== index\.html === \(written by nvidia\/nvidia\/nemotron-3.5-lightning-30b-a3b\)/);
+  assert.match(appStep, /=== index\.html === \(outline only, written by nvidia\/nvidia\/nemotron-3.5-lightning-30b-a3b/);
 
   // Result: full merged project; logo.png planned as SVG; changes reported.
   assert.deepEqual(Object.keys(second.artifacts).sort(), ["app.js", "index.html", "logo.svg"]);

@@ -78,3 +78,31 @@ test("small files are still rewritten in full (edit blocks wouldn't save much)",
   assert.equal(out.artifacts["a.js"], "const a = 2;\n");
   assert.doesNotMatch(out.contexts.find((c: any) => c.kind === "task").messages[1].content, /<<<<<<< SEARCH/);
 });
+
+test("edit blocks: CRLF, indentation and small typos still apply; the replacement is re-indented", () => {
+  const file = "function a() {\r\n    const x = 1;\r\n    return x;\r\n}\r\n";
+  // Model wrote the SEARCH with 2-space indent and \n line endings.
+  const r1 = applyEdits(file, "<<<<<<< SEARCH\n  const x = 1;\n  return x;\n=======\n  const x = 2;\n  return x * 2;\n>>>>>>> REPLACE");
+  assert.equal(r1.ok, true);
+  assert.equal(r1.content, "function a() {\n    const x = 2;\n    return x * 2;\n}\n");
+  assert.deepEqual(r1.matches, ["indent"]);
+  // A slightly mis-copied SEARCH line (typo) is matched fuzzily.
+  const page = "<ul>\n  <li class=\"item\">Buy milk and eggs today</li>\n  <li class=\"item\">Walk the dog</li>\n</ul>\n";
+  const r2 = applyEdits(page, "<<<<<<< SEARCH\n  <li class=\"item\">Buy milk and egs today</li>\n=======\n  <li class=\"item done\">Buy milk and eggs today</li>\n>>>>>>> REPLACE");
+  assert.equal(r2.ok, true);
+  assert.deepEqual(r2.matches, ["fuzzy"]);
+  assert.match(r2.content!, /item done/);
+});
+
+test("edit blocks: one bad block doesn't throw away the good ones", () => {
+  const r = applyEdits("a\nb\nc\n", "<<<<<<< SEARCH\na\n=======\nA\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nnothing like this here at all\n=======\nX\n>>>>>>> REPLACE");
+  assert.equal(r.ok, false);
+  assert.equal(r.content, "A\nb\nc\n", "the good edit is kept");
+  assert.equal(r.edits, 1);
+  assert.deepEqual(r.failed?.map((f) => f.index), [2]);
+});
+
+test("edit blocks: an ambiguous fuzzy match is refused rather than guessed", () => {
+  const r = applyEdits("item one\nitem one\n", "<<<<<<< SEARCH\nitem onee\n=======\nX\n>>>>>>> REPLACE");
+  assert.equal(r.ok, false);
+});
