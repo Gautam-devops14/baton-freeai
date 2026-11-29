@@ -53,3 +53,14 @@ test("zero-token gate tolerates typos, punctuation and trailing numbers", async 
   // Requests still pass through.
   for (const p of ["thanks, now add 3 buttons", "what can you do with python? build a scraper", "how r u able to make a 2d game"]) assert.equal(gate(p), null, p);
 });
+
+test("help in casual forms is answered locally; 'help me build X' still builds", async () => {
+  const { gate } = await import("../src/services/gate.js");
+  for (const p of ["help", "help!", "/help", "help me", "help pls", "can you help", "I need help", "how does this work?"]) {
+    assert.match(gate(p)?.response ?? "NOT GATED", /Describe what you want/, p);
+  }
+  assert.equal(gate("help me build a todo app"), null);
+  const t0 = performance.now();
+  for (let i = 0; i < 1000; i++) gate("thanks!!! 123");
+  assert.ok((performance.now() - t0) / 1000 < 5, "well under 5ms per message");
+});

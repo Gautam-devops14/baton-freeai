@@ -154,13 +154,13 @@ const contextFullChars = () => Number(process.env.BATON_CONTEXT_FULL_CHARS ?? 12
  *  - everything else -> outline
  *  - nothing detected -> full text, newest first, up to BATON_CONTEXT_FULL_CHARS; the rest as outlines
  */
-/** Outline size for other files in a follow-up rewrite step: ~150 tokens each. */
-export const FOLLOW_UP_OUTLINE_CHARS = 600;
+/** Outline size for other files in a follow-up rewrite step: ~100 tokens each. */
+export const FOLLOW_UP_OUTLINE_CHARS = 400;
 
 export function selectContext(ws: BatonWorkspace, task: BatonTask): { full: string[]; outline: string[]; outlineChars?: number } {
   const all = sharedFiles(ws, task);
   // Follow-up that rewrites an existing file: only that file goes in full (as "Current contents");
-  // every other file is a short interface outline, so rewrite steps stay small (~2,500 input tokens).
+  // every other file is a short interface outline, so rewrite steps stay small (under ~2,000 input tokens).
   if (ws.conversation?.length && ws.artifacts[task.targetArtifact] !== undefined) {
     return { full: [], outline: all, outlineChars: FOLLOW_UP_OUTLINE_CHARS };
   }

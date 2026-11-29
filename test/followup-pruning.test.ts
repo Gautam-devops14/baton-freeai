@@ -14,7 +14,7 @@ const BIG_JS = Array.from({ length: 80 }, (_, i) => `function handler${i}() { re
 const BIG_HTML = `<!doctype html><html><head><link rel="stylesheet" href="style.css"></head><body>\n${Array.from({ length: 80 }, (_, i) => `<div id="item${i}" class="row">Row ${i}</div>`).join("\n")}\n<script type="module" src="app.js"></script></body></html>`;
 const BIG_CSS = Array.from({ length: 60 }, (_, i) => `.row-${i} { color: #${(i * 4567).toString(16).padStart(6, "0").slice(0, 6)}; padding: ${i}px; }`).join("\n");
 
-test("follow-up rewrite: only the edited file in full, other files as ~150-token outlines; bad edit blocks repaired cheaply", async () => {
+test("follow-up rewrite: only the edited file in full, other files as ~100-token outlines; bad edit blocks repaired cheaply", async () => {
   const history = new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-fp-")));
   const store = new InMemoryWorkspaceStore();
   let phase = 1;
@@ -50,8 +50,8 @@ test("follow-up rewrite: only the edited file in full, other files as ~150-token
   assert.match(p, /=== index\.html === \(outline only/);
   const outlines = [...p.matchAll(/=== (\S+) === \(outline only[^\n]*\n([\s\S]*?)(?=\n=== |\n\n## )/g)];
   assert.equal(outlines.length, 2);
-  for (const o of outlines) assert.ok(o[2].length <= 620, `${o[1]} outline is ~150 tokens (${o[2].length} chars)`);
-  assert.ok(p.length / 4 < 2500, `rewrite prompt under ~2,500 tokens (${Math.round(p.length / 4)})`);
+  for (const o of outlines) assert.ok(o[2].length <= 420, `${o[1]} outline is ~100 tokens (${o[2].length} chars)`);
+  assert.ok(p.length / 4 < 2000, `rewrite prompt under ~2,000 tokens (${Math.round(p.length / 4)})`);
   // Repair: the good edit was kept, only the missing one was asked for, no full-file regeneration.
   assert.equal(editPrompts.length, 2);
   assert.match(editPrompts[1], /These SEARCH blocks did not match/);

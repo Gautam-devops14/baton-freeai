@@ -14,6 +14,7 @@ const CHIT_CHAT_WORDS = [
   "who (?:are|r) (?:you|u|yu)", "what (?:are|r) (?:you|u)", "what is baton", "who made (?:you|u)",
   // capabilities
   "what (?:can (?:you|u) do|(?:you|u) can do|do (?:you|u) do)", "what can baton do",
+  "help (?:me|pls|plz|please)", "(?:i )?need help", "can (?:you|u) help(?: me)?", "how (?:does this|do i use this|to use this)(?: work)?",
   // thanks and praise
   "th(?:a)?nks*(?: a lot| so much)?", "thanx", "thnx", "tnx", "tanks", "thank (?:you|u|yu|ya)(?: so much| very much)?", "thankyou",
   "thx", "ty", "tysm", "much appreciated",
@@ -78,7 +79,7 @@ export function gate(prompt: string): GatedResponse | null {
   if (CHIT_CHAT_RE.test(text)) {
     const tone: Tone = /\b(bye|goodbye)\b/.test(text)
       ? "closing"
-      : /\bwhat (can (you|u) do|(you|u) can do|do (you|u) do)\b|what can baton do/.test(text)
+      : /\bwhat (can (you|u) do|(you|u) can do|do (you|u) do)\b|what can baton do|\bhelp\b|how (does this|do i use|to use)/.test(text)
         ? "capabilities"
       : /\b(who|what) are (you|u)\b|what is baton|who made/.test(text)
         ? "identity"
