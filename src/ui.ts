@@ -572,16 +572,34 @@ export const UI_HTML = /* html */ `<!doctype html>
     applyTheme();
     $("settingsDlg").showModal();
   }
-  function saveSettings() {
-    for (const [k] of KEY_FIELDS) keys[k] = ($("key_" + k).value || "").trim();
+  /** Can this browser keep data after a reload? (Private windows and "clear site data" settings say no.) */
+  function storageWorks() {
+    try { localStorage.setItem("baton.probe", "1"); const ok = localStorage.getItem("baton.probe") === "1"; localStorage.removeItem("baton.probe"); return ok; } catch { return false; }
+  }
+  /** Copy the dialog's keys into memory and, when remembering, into this browser. Returns false if saving failed. */
+  function persistKeys() {
+    for (const [k] of KEY_FIELDS) { const inp = $("key_" + k); if (inp) keys[k] = (inp.value || "").trim(); }
     remember = $("remember").checked;
     store.set("baton.remember", remember ? "1" : "0");
     for (const [k] of KEY_FIELDS) store.set("baton." + k, remember && keys[k] ? keys[k] : null);
-    $("settingsDlg").close();
     renderKeyStatus();
-    renderOrderChip();
-    toast("Settings saved");
+    if (!remember) return true;
+    return KEY_FIELDS.every(([k]) => (store.get("baton." + k) || "") === keys[k]);
   }
+  function saveSettings() {
+    const ok = persistKeys();
+    $("settingsDlg").close();
+    renderOrderChip();
+    const n = keyCount();
+    if (!remember) toast("Saved for this session only (Remember keys is off)");
+    else if (!ok) toast("Your browser blocked saving (private window or a clear-site-data setting). Keys will be lost on reload.");
+    else toast(n ? "Saved: " + n + " key" + (n === 1 ? "" : "s") + " will stay after restarts" : "Settings saved");
+  }
+  // Closing with the X or Esc keeps what was typed too, so keys are never lost by forgetting Save.
+  $("settingsDlg").addEventListener("close", () => { if ($("key_groq")) persistKeys(); });
+  // Save as you type, so a crash or restart can't lose freshly pasted keys.
+  $("settingsDlg").addEventListener("input", (e) => { if (e.target && String(e.target.id || "").indexOf("key_") === 0) persistKeys(); });
+  if (!storageWorks()) setTimeout(() => toast("This browser blocks saved data (private window?), so keys can't be remembered here."), 800);
   $("openSettings").onclick = openSettings;
   $("keyWarnBtn").onclick = openSettings;
   $("saveSettings").onclick = saveSettings;
