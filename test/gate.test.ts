@@ -25,3 +25,20 @@ test("passes actionable prompts through", () => {
     assert.equal(gate(p), null, p);
   }
 });
+
+test("zero-token gate: casual phrases are answered locally with a fitting canned reply", async () => {
+  const { gate } = await import("../src/services/gate.js");
+  const kind = (p: string) => gate(p)?.response;
+  for (const p of ["how are you", "How are you doing today?", "what's up", "whats up", "how's it going", "hi, how are you?"]) {
+    assert.match(kind(p) ?? "", /ready to build/, p);
+  }
+  for (const p of ["who are you", "Who are you?", "what is Baton"]) assert.match(kind(p) ?? "", /I'm Baton/, p);
+  for (const p of ["thanks", "Thank you!", "thank you so much", "nice job", "Nice job!!", "great work", "thanks, nice job 👍"]) {
+    assert.match(kind(p) ?? "", /Glad it helped/, p);
+  }
+  assert.match(kind("hey there") ?? "", /Describe a project/);
+  // Real requests that merely start with small talk still go to the planner.
+  for (const p of ["thanks, now add a dark mode", "who are you? build me a todo app", "how are you able to build a game", "nice job, but fix the button"]) {
+    assert.equal(gate(p), null, p);
+  }
+});

@@ -3,7 +3,19 @@
 
 import type { GatedResponse } from "../types.js";
 
-const CHIT_CHAT_WORDS = ["hi", "hello", "hey", "greetings", "bye", "goodbye", "thanks", "thank you", "ok", "okay"];
+// Matched against normalize()d text: lowercase, punctuation removed ("what's up" -> "what s up").
+const CHIT_CHAT_WORDS = [
+  "hi", "hello", "hey", "greetings", "yo", "bye", "goodbye", "ok", "okay", "cool", "great", "awesome", "perfect",
+  "good (?:morning|afternoon|evening)",
+  // small talk
+  "how are (?:you|u)(?: doing)?(?: today)?", "how (?:s|is) it going", "hows it going", "how (?:s|is) everything",
+  "what s up", "whats up", "wassup", "sup", "what s new",
+  // identity
+  "who are (?:you|u)", "what are (?:you|u)", "what is baton", "who made (?:you|u)",
+  // thanks and praise
+  "thanks(?: a lot| so much)?", "thank (?:you|u)(?: so much| very much)?", "thx", "ty", "much appreciated",
+  "(?:nice|good|great|awesome) (?:job|work)", "well done", "you rock", "love it",
+];
 const COMMAND_WORDS = ["cancel", "stop", "clear", "status", "reset", "help"];
 
 // One or more chit-chat tokens, optionally addressed to "baton"/"there", e.g. "ok thanks", "hi there".
@@ -13,8 +25,14 @@ const CHIT_CHAT_RE = new RegExp(
 // Exactly one command, optionally slash-prefixed: "status", "/help".
 const COMMAND_RE = new RegExp(`^/?(${COMMAND_WORDS.join("|")})$`);
 
-const CANNED_CHIT_CHAT: Record<"greeting" | "closing" | "ack", string> = {
+type Tone = "greeting" | "closing" | "ack" | "smalltalk" | "identity" | "thanks";
+const CANNED_CHIT_CHAT: Record<Tone, string> = {
   greeting: "Hi! Describe a project (code, a document, or an analysis) and Baton will plan and build it.",
+  smalltalk: "Doing great and ready to build! Tell me what you'd like to make: an app, a page, a script, a document...",
+  identity:
+    "I'm Baton: a relay that plans your project and builds it file by file across free AI models (NVIDIA, Groq, Gemini, OpenRouter), " +
+    "switching providers automatically when one is busy. Describe what you want to build.",
+  thanks: "Glad it helped! Ask for a change or a new project whenever you're ready.",
   closing: "Anytime. Your generated artifacts stay downloadable until the workspace expires.",
   ack: "Got it. Send a project description whenever you're ready.",
 };
@@ -27,7 +45,7 @@ const CANNED_COMMANDS: Record<string, string> = {
   status: "Baton is online. POST a project description to /api/orchestrate to begin.",
   help:
     'Send {"userPrompt": "...", "taskType": "code" | "document" | "analysis", "keys": {"groqApiKey": "...", "geminiApiKey": "...", "nvidiaApiKey": "...", "openrouterApiKey": "...", "openaiApiKey": "..."}} ' +
-    "to POST /api/orchestrate. Baton plans 2-4 artifacts, builds them across providers with automatic failover, " +
+    "to POST /api/orchestrate. Baton plans the files your project needs, builds them across providers with automatic failover, " +
     "and returns a downloadUrl for a .zip of the results.",
 };
 
@@ -50,11 +68,17 @@ export function gate(prompt: string): GatedResponse | null {
   }
 
   if (CHIT_CHAT_RE.test(text)) {
-    const tone = /\b(bye|goodbye)\b/.test(text)
+    const tone: Tone = /\b(bye|goodbye)\b/.test(text)
       ? "closing"
-      : /^(hi|hello|hey|greetings)\b/.test(text)
-        ? "greeting"
-        : "ack";
+      : /\b(who|what) are (you|u)\b|what is baton|who made/.test(text)
+        ? "identity"
+        : /\bhow (are|s|is)\b|hows it|what s (up|new)|whats up|wassup|\bsup\b/.test(text)
+          ? "smalltalk"
+          : /\b(thanks|thank|thx|ty|appreciated|job|work|well done|you rock|love it)\b/.test(text)
+            ? "thanks"
+            : /^(hi|hello|hey|greetings|yo|good (morning|afternoon|evening))\b/.test(text)
+              ? "greeting"
+              : "ack";
     return { status: "gated", kind: "chit_chat", match: text, response: CANNED_CHIT_CHAT[tone] };
   }
 
