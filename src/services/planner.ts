@@ -53,17 +53,17 @@ const TASK_TYPE_GUIDANCE: Record<BatonWorkspace["taskType"], string> = {
 /** Universal Runnable Harness Contract: every code project must start/open with no missing glue files. */
 export const HARNESS_CONTRACT = [
   "UNIVERSAL RUNNABLE HARNESS CONTRACT. Before planning files, determine the project's ARCHETYPE (put it in decisions as \"archetype\") " +
-    "and include its mandatory harness files in the plan:",
-  "1. CLIENT_WEB (HTML, CSS, vanilla JS, Canvas): an index.html that mounts every CSS file (<link>) and every JS file (<script src>) " +
-    "with the exact planned paths, so it opens directly in a browser.",
-  "2. NODE_BACKEND (Express, Fastify, REST APIs): package.json with \"scripts\": {\"start\": \"node server.js\"} and every dependency; " +
-    "an entry bootstrap file (server.js or app.js) that calls app.listen(PORT); .env.example if database URIs or JWT secrets are used.",
-  "3. PYTHON_BACKEND_OR_SCRIPT (FastAPI, Flask, CLI, automation): requirements.txt listing every external package; a root entry point " +
-    "(main.py or app.py) with a runnable if __name__ == \"__main__\": block.",
-  "4. DATABASE_DATA (SQL, schemas, migrations): schema.sql (table definitions and constraints); seed.sql (sample mock data so queries " +
-    "can be tested immediately); a quick verification script (test_queries.sql or a lightweight JS/Python connection runner).",
-  "RULE: even if the user asks only for specific internal files (e.g. \"build me user and order models\"), plan the archetype's harness " +
-    "files too, so the generated codebase is a complete, runnable unit. Harness files count toward the plan; never skip them to save files.",
+    "and include its mandatory host harness files in the plan:",
+  "1. CLIENT_WEB (HTML, CSS, vanilla JS, Canvas): index.html that mounts every stylesheet (<link rel=\"stylesheet\">) and every script " +
+    "as <script type=\"module\" src=\"...\"> with the exact planned paths.",
+  "2. NODE_BACKEND (Express, Fastify, REST APIs): package.json with every dependency and \"scripts\": {\"start\": \"node server.js\"}; " +
+    "a root server.js that wires everything and calls app.listen(PORT); .env.example if database URIs or JWT secrets are used.",
+  "3. PYTHON_BACKEND_OR_SCRIPT (FastAPI, Flask, CLI, automation): requirements.txt listing every external package; an executable root " +
+    "main.py with an if __name__ == \"__main__\": block.",
+  "4. DATABASE_DATA (SQL, schemas, migrations): schema.sql (tables and constraints) paired with seed.sql (mock data so queries can be " +
+    "tested immediately).",
+  "RULE: even if the user gives an exact list of files (e.g. \"build these 5 JS files\" or \"build me user and order models\"), ALSO plan " +
+    "the archetype's harness files so the project is immediately runnable. Harness files count toward the plan; never skip them to save files.",
 ].join("\n");
 
 export function buildPlannerMessages(ws: BatonWorkspace): ChatMessage[] {
@@ -211,7 +211,6 @@ export function parsePlan(text: string): ParsedPlan {
 
 const ext = (p: string) => (/\.([a-z0-9]+)$/i.exec(p)?.[1] ?? "").toLowerCase();
 const FRONT_DIR = /^(public|static|client|frontend|www|web)\//i;
-const PY_LIBS = /\b(flask|fastapi|django|streamlit|pandas|numpy|requests|sqlalchemy|matplotlib|uvicorn|scikit|sklearn|selenium|beautifulsoup|bs4|pydantic|openai)\b/i;
 const SECRET_HINT = /\b(jwt|mongo(db)?|postgres(ql)?|mysql|database url|db uri|redis|secret|api key|oauth|supabase|firebase)\b/i;
 const NODE_HINT = /\b(express|fastify|koa|hapi|node\.?js|nest\.?js|socket\.io|sqlite3|mongoose|prisma)\b/i;
 
@@ -240,8 +239,7 @@ export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "
   const nodeBackend = jsFiles.length > 0 && (NODE_HINT.test(decisions) || jsFiles.some((p) => /(^|\/)server\./i.test(p)));
   if (nodeBackend) {
     if (!have.has("package.json")) insert({ title: 'package.json with every dependency and "scripts": {"start": "node server.js"}', targetArtifact: "package.json" }, 0);
-    const entry = jsFiles.find((p) => /^(src\/)?(server|app|index|main)\.(m?js|cjs|ts)$/i.test(p));
-    if (!entry) {
+    if (!have.has("server.js") && !jsFiles.some((p) => /^server\.(mjs|cjs|ts)$/i.test(p))) {
       const deps = jsFiles.filter((p) => have.has(p) && !/\.(test|spec)\./.test(p));
       insert({ title: "server.js: entry bootstrap that wires everything and calls app.listen(PORT)", targetArtifact: "server.js", uses: deps.slice(0, 6) }, ws.tasks.length);
     }
@@ -252,20 +250,18 @@ export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "
 
   // PYTHON_BACKEND_OR_SCRIPT: requirements.txt + a root entry with a __main__ block.
   if (pyFiles.length) {
-    if (PY_LIBS.test(decisions) && !have.has("requirements.txt") && !have.has("pyproject.toml")) {
-      insert({ title: "requirements.txt listing every external package", targetArtifact: "requirements.txt" }, 0);
+    if (!have.has("requirements.txt") && !have.has("pyproject.toml")) {
+      insert({ title: "requirements.txt listing every external package (a comment line if none)", targetArtifact: "requirements.txt" }, 0);
     }
-    if (!pyFiles.some((p) => /^(main|app|manage)\.py$/i.test(p))) {
+    if (!have.has("main.py")) {
       insert({ title: 'main.py: root entry point with an if __name__ == "__main__": block that runs the project', targetArtifact: "main.py", uses: pyFiles.slice(0, 6) }, ws.tasks.length);
     }
   }
 
-  // DATABASE_DATA: schema, seed data and a quick verification script.
+  // DATABASE_DATA: schema.sql paired with seed.sql.
   if (sqlFiles.length || /\bDATABASE_DATA\b/.test(decisions)) {
     if (!have.has("schema.sql")) insert({ title: "schema.sql: table definitions and constraints", targetArtifact: "schema.sql" }, 0);
     if (!have.has("seed.sql")) insert({ title: "seed.sql: sample mock data so queries can be tested immediately", targetArtifact: "seed.sql", uses: ["schema.sql"] }, ws.tasks.findIndex((t) => t.targetArtifact === "schema.sql") + 1);
-    const verify = [...have].some((p) => /test_queries\.sql$|(^|\/)(verify|check|test)[-_]?(db|queries)?\.(js|py)$/i.test(p));
-    if (!verify) insert({ title: "test_queries.sql: quick queries that verify the schema and seed data", targetArtifact: "test_queries.sql", uses: ["schema.sql", "seed.sql"] }, ws.tasks.length);
   }
 
   // CLIENT_WEB: styles or browser scripts but no page to open.
@@ -275,7 +271,7 @@ export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "
     const page = `${dir}index.html`;
     const css = front.filter((p) => ext(p) === "css");
     const firstScript = ws.tasks.findIndex((t) => front.includes(t.targetArtifact) && ext(t.targetArtifact) !== "css");
-    insert({ title: `${page}: the page that links ${front.join(", ")}`, targetArtifact: page, uses: css }, firstScript < 0 ? ws.tasks.length : firstScript);
+    insert({ title: `${page}: the page that mounts ${front.join(", ")} (stylesheets via <link>, scripts via <script type="module">)`, targetArtifact: page, uses: css }, firstScript < 0 ? ws.tasks.length : firstScript);
     for (const t of ws.tasks) if (front.includes(t.targetArtifact) && ext(t.targetArtifact) !== "css") t.uses = [...new Set([...(t.uses ?? []), page])];
   }
 

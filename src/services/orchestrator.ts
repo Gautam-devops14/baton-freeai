@@ -60,14 +60,16 @@ export function buildTargets(
   const nvidia = keys.nvidiaApiKey ? nvidiaTarget(keys.nvidiaApiKey, taskType) : undefined;
   const openai = keys.openaiApiKey ? openaiTarget(keys.openaiApiKey) : undefined;
   const openrouter = keys.openrouterApiKey ? openrouterTarget(keys.openrouterApiKey, taskType) : undefined;
+  // NVIDIA plans with Ultra (quality) but builds code files with Lightning first (no 12s stalls).
+  const nvidiaPlan = keys.nvidiaApiKey ? nvidiaTarget(keys.nvidiaApiKey, taskType, "plan") : undefined;
   const byName: Record<string, ProviderTarget | undefined> = { nvidia, groq, google: gemini, openrouter, openai };
-  const ordered = (order: string[]) =>
-    order.map((name) => byName[name]).filter((x): x is ProviderTarget => Boolean(x));
+  const ordered = (order: string[], role: "plan" | "build") =>
+    order.map((name) => (name === "nvidia" && role === "plan" ? nvidiaPlan : byName[name])).filter((x): x is ProviderTarget => Boolean(x));
   if (order) {
     const chosen = normalizeOrder(order);
-    return { planner: ordered(chosen), relay: ordered(chosen) };
+    return { planner: ordered(chosen, "plan"), relay: ordered(chosen, "build") };
   }
-  return { planner: ordered(providerOrder("planner")), relay: ordered(providerOrder("relay")) };
+  return { planner: ordered(providerOrder("planner"), "plan"), relay: ordered(providerOrder("relay"), "build") };
 }
 
 /** Lowercase, accept "gemini" for "google", drop unknown names and duplicates. */

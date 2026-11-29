@@ -178,7 +178,7 @@ test("follow-up: edits the existing project with full context, keeps untouched f
   const appStep = prompts.task.find((p) => p.includes("Produce the full contents of `app.js`"))!;
   assert.match(appStep, /## Earlier requests \(oldest first\)\n1\. Student marks app\n\n## Current request\nadd a logo and a delete button/);
   assert.match(appStep, /## Current contents of `app\.js` \(rewrite the WHOLE file/);
-  assert.match(appStep, /=== index\.html === \(written by nvidia\/nvidia\/nemotron-3-ultra-550b-a55b\)/);
+  assert.match(appStep, /=== index\.html === \(written by nvidia\/nvidia\/nemotron-3.5-lightning-30b-a3b\)/);
 
   // Result: full merged project; logo.png planned as SVG; changes reported.
   assert.deepEqual(Object.keys(second.artifacts).sort(), ["app.js", "index.html", "logo.svg"]);
@@ -231,7 +231,7 @@ test("each step records what it was given: files with who wrote them, decisions,
   assert.deepEqual(step1.files, []);
   assert.equal(step2.target, "app.js");
   assert.deepEqual(step2.decisions, { framework: "vanilla" });
-  assert.deepEqual(step2.files.map((f: any) => [f.path, f.source, f.by]), [["index.html", "this-run", "nvidia/nvidia/nemotron-3-ultra-550b-a55b"]]);
+  assert.deepEqual(step2.files.map((f: any) => [f.path, f.source, f.by]), [["index.html", "this-run", "nvidia/nvidia/nemotron-3.5-lightning-30b-a3b"]]);
   assert.ok(step2.promptTokens > 0);
   assert.match(step2.messages[1].content, /=== index\.html === \(written by nvidia\//);
   // The same context went to Groq after NVIDIA failed: the log shows both attempts for step 2.

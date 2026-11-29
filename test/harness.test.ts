@@ -9,7 +9,7 @@ const paths = (ws: { tasks: BatonTask[] }) => ws.tasks.map((t) => t.targetArtifa
 test("planner prompt carries the Universal Runnable Harness Contract (code tasks only)", () => {
   const sys = (taskType: string) => buildPlannerMessages({ taskType, userPrompt: "x", artifacts: {}, tasks: [], metadata: {} } as any)[0].content;
   assert.match(sys("code"), /UNIVERSAL RUNNABLE HARNESS CONTRACT/);
-  assert.match(sys("code"), /CLIENT_WEB[\s\S]*NODE_BACKEND[\s\S]*PYTHON_BACKEND_OR_SCRIPT[\s\S]*DATABASE_DATA[\s\S]*RULE: even if the user asks only for specific internal files/);
+  assert.match(sys("code"), /CLIENT_WEB[\s\S]*NODE_BACKEND[\s\S]*PYTHON_BACKEND_OR_SCRIPT[\s\S]*DATABASE_DATA[\s\S]*RULE: even if the user gives an exact list of files/);
   assert.doesNotMatch(sys("document"), /HARNESS CONTRACT/);
 });
 
@@ -35,25 +35,41 @@ test("NODE_BACKEND RULE: only models asked for -> package.json, server.js entry 
   assert.deepEqual(ws.tasks[3].uses, ["models/user.js", "models/order.js"]);
 });
 
-test("PYTHON_BACKEND_OR_SCRIPT: Flask without requirements.txt -> requirements.txt added; app.py is the entry", () => {
+test("PYTHON_BACKEND_OR_SCRIPT: always requirements.txt and an executable main.py", () => {
   const ws = { tasks: tasks("app.py", "templates/index.html"), artifacts: {}, metadata: { framework: "Flask" } };
-  assert.deepEqual(ensureHarness(ws), ["requirements.txt"]);
+  assert.deepEqual(ensureHarness(ws), ["requirements.txt", "main.py"]);
+  assert.equal(paths(ws)[0], "requirements.txt");
+  const done = { tasks: tasks("requirements.txt", "main.py", "utils.py"), artifacts: {}, metadata: {} };
+  assert.deepEqual(ensureHarness(done), []);
 });
 
 test("PYTHON_BACKEND_OR_SCRIPT: no root entry -> main.py added", () => {
   const ws = { tasks: tasks("scraper/fetch.py"), artifacts: {}, metadata: { primaryLanguage: "Python" } };
-  assert.deepEqual(ensureHarness(ws), ["main.py"]);
+  assert.deepEqual(ensureHarness(ws), ["requirements.txt", "main.py"]);
+  assert.deepEqual(ws.tasks[2].uses, ["scraper/fetch.py"]);
 });
 
-test("DATABASE_DATA: SQL planned -> schema.sql, seed.sql and test_queries.sql in a runnable order", () => {
+test("DATABASE_DATA: SQL planned -> schema.sql paired with seed.sql", () => {
   const ws = { tasks: tasks("migrations/001_users.sql"), artifacts: {}, metadata: {} };
-  assert.deepEqual(ensureHarness(ws).sort(), ["schema.sql", "seed.sql", "test_queries.sql"]);
-  assert.deepEqual(paths(ws), ["schema.sql", "seed.sql", "migrations/001_users.sql", "test_queries.sql"]);
+  assert.deepEqual(ensureHarness(ws), ["schema.sql", "seed.sql"]);
+  assert.deepEqual(paths(ws), ["schema.sql", "seed.sql", "migrations/001_users.sql"]);
+  assert.deepEqual(ws.tasks[1].uses, ["schema.sql"]);
+});
+
+test("NODE_BACKEND: an exact list of 5 JS files still gets package.json and a root server.js", () => {
+  const ws = { tasks: tasks("src/app.js", "src/routes.js", "src/db.js", "src/auth.js", "src/util.js"), artifacts: {}, metadata: { framework: "Express" } };
+  assert.deepEqual(ensureHarness(ws), ["package.json", "server.js"]);
+});
+
+test("CLIENT_WEB: the added index.html is told to mount scripts as type=module", () => {
+  const ws = { tasks: tasks("style.css", "game.js"), artifacts: {}, metadata: {} };
+  ensureHarness(ws);
+  assert.match(ws.tasks.find((t) => t.targetArtifact === "index.html")!.title, /<script type="module">/);
 });
 
 test("nothing added when the harness is already planned or already in the project (follow-ups)", () => {
   const full = { tasks: tasks("package.json", "server.js", "public/index.html", "public/styles.css", "public/app.js"), artifacts: {}, metadata: { framework: "Express" } };
-  const sql = { tasks: tasks("schema.sql", "seed.sql", "test_queries.sql"), artifacts: {}, metadata: {} };
+  const sql = { tasks: tasks("schema.sql", "seed.sql"), artifacts: {}, metadata: {} };
   assert.deepEqual(ensureHarness(sql), []);
   assert.deepEqual(ensureHarness(full), []);
   const followUp = { tasks: tasks("public/styles.css"), artifacts: { "public/index.html": "<html></html>" }, metadata: {} };

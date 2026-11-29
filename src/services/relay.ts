@@ -2,12 +2,13 @@
 // Explicit and imperative by design (guardrail 5): every prompt is built here,
 // from the shared workspace, so any model can pick up where another stopped.
 
+import { evaluateArtifact } from "./evaluator.js";
 import { chatCompletion, isCancelled, isTransient, ProviderError, sleepUnlessCancelled, stepDeadlineMs } from "../providers/client.js";
 import type { BatonTask, BatonWorkspace, ChatMessage, ProviderTarget } from "../types.js";
 import { backoffRounds, countdownSleep, fullJitterDelay } from "./retry.js";
 import { busyUntilFor, isAccountSkipped, splitBusy } from "../providers/memory.js";
 import { attachBreakdown, buildCallBreakdown, log, logBusySkips, logModelSwaps, markWasted, traceFor } from "./logging.js";
-import { checkArtifact, extractArtifactBody } from "./sanitize.js";
+import { extractArtifactBody } from "./sanitize.js";
 import { outlineFile } from "./outline.js";
 import { applyEdits } from "./edits.js";
 import { directDependencies } from "./deps.js";
@@ -274,7 +275,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
         }
         // File check: a broken reply (invalid JSON, cut-off HTML, leftover fences, chatter, unclosed braces)
         // gets one more try with the problem spelled out. A second failure is kept with a warning.
-        const problem = checkArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact]);
+        const problem = evaluateArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact]);
         let servedBy = result.model;
         if (problem) {
           log(ws, task.id, "failover", { ...target, model: result.model }, `file check failed for ${task.targetArtifact} (${problem}); asking again`);
@@ -294,7 +295,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
           attachBreakdown(ws, task.id, retry.model, buildCallBreakdown(retry.usage, full.sections, ws.artifacts[task.targetArtifact].length, retry.content.length));
           result.usage = retry.usage;
           servedBy = retry.model;
-          const still = checkArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact]);
+          const still = evaluateArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact]);
           if (still) {
             // Strict memory boundary: unverified text never enters the shared project files.
             markWasted(ws, task.id, retry.model);
