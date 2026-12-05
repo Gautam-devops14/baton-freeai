@@ -64,8 +64,8 @@ export const HARNESS_CONTRACT = [
     "tested immediately).",
   "5. ANIMATION_WEB (animated explanations, visualizations of how something works, physics or math simulations, educational " +
     "explainer videos, characters moving through a scene, interactive canvas animations): set \"archetype\": \"ANIMATION_WEB\" and plan " +
-    "index.html, styles.css, animation.js and recorder.js. Baton writes index.html (canvas + play/pause/restart/speed/export controls), " +
-    "styles.css and recorder.js (in-browser WebM export) itself; animation.js holds the whole scene. Choose this by meaning, not keywords " +
+    "index.html, styles.css and the scene script(s) your design needs (e.g. animation.js), shaped to what the user asked for. " +
+    "Baton adds recorder.js (in-browser WebM export) itself; do not plan it. Choose this by meaning, not keywords " +
     "(\"show how a black hole bends light\" and \"animate five characters walking through a city\" are both ANIMATION_WEB; a static chart " +
     "or a dashboard is not).",
   "RULE: even if the user gives an exact list of files (e.g. \"build these 5 JS files\" or \"build me user and order models\"), ALSO plan " +
@@ -227,7 +227,6 @@ const NODE_HINT = /\b(express|fastify|koa|hapi|node\.?js|nest\.?js|socket\.io|sq
 /** Strong local signals for an animation request (the planner's own archetype choice is the main, semantic signal). */
 const ANIMATION_INTENT =
   /\b(animat\w*|simulat\w*|explainer|motion graphics?|visuali[sz]e how|visual(ly)? explain\w*|visual explanation|educational (video|animation|clip)|video (that |which )?explain\w*|canvas (animation|scene)|(walk|run|fly|move|drive)s? (through|across|around) (a|the) )/i;
-const ANIMATION_HARNESS = ["index.html", "styles.css", "animation.js", "recorder.js"];
 
 /** Is this a new ANIMATION_WEB project? Follow-ups to existing projects are never converted. */
 export function isAnimationProject(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "metadata"> & { userPrompt?: string }): boolean {
@@ -239,32 +238,40 @@ export function isAnimationProject(ws: Pick<BatonWorkspace, "tasks" | "artifacts
 }
 
 /**
- * ANIMATION_WEB: index.html, styles.css and recorder.js come from Baton's built-in templates (0 tokens, controls and
- * export always work); animation.js is the model's job. Extra planned scripts are kept and mounted by index.html.
+ * ANIMATION_WEB: the plan stays the model's (index.html, styles.css and scene scripts shaped to the request); Baton only makes
+ * sure index.html and styles.css exist and appends recorder.js, a built-in export utility (0 tokens).
  */
 function applyAnimationHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "metadata">): string[] {
-  const planned = new Map(ws.tasks.map((t) => [t.targetArtifact, t]));
-  const extras = ws.tasks.filter((t) => !ANIMATION_HARNESS.includes(t.targetArtifact) && t.targetArtifact !== "style.css" && !/\.(html?|css)$/i.test(t.targetArtifact));
-  const tpl = (file: string, title: string): BatonTask => ({ id: 0, title, targetArtifact: file, status: "pending", template: `animation:${file}` });
-  const scene = planned.get("animation.js");
-  const extraJs = extras.map((t) => t.targetArtifact).filter((p) => /\.js$/i.test(p));
-  ws.tasks.splice(
-    0,
-    ws.tasks.length,
-    tpl("styles.css", "Dark, responsive styles (built-in)"),
-    tpl("index.html", "Canvas host with play, pause, restart, speed and video export controls (built-in)"),
-    ...extras,
-    {
-      id: 0,
-      title: scene?.title ?? "The animated scene: timeline, drawing and playback API",
-      targetArtifact: "animation.js",
-      status: "pending",
-      uses: [...new Set(["index.html", ...(scene?.uses ?? []), ...extraJs])].filter((p) => p !== "animation.js"),
-    },
-    tpl("recorder.js", "In-browser WebM video export (built-in)"),
-  );
+  const planned = new Set(ws.tasks.map((t) => t.targetArtifact));
+  const kept = ws.tasks.filter((t) => t.targetArtifact !== "recorder.js");
+  const missing: string[] = [];
+  if (!planned.has("index.html")) missing.push("index.html");
+  if (!kept.some((t) => /\.css$/i.test(t.targetArtifact))) missing.push("styles.css");
+  const added: BatonTask[] = missing.map((f) => ({
+    id: 0,
+    title: f === "index.html" ? "Page that hosts the animation canvas, its controls and the scripts" : "Styles for the animation page",
+    targetArtifact: f,
+    status: "pending",
+  }));
+  if (!kept.some((t) => /\.js$/i.test(t.targetArtifact))) {
+    added.push({ id: 0, title: "The animated scene: timeline, drawing and playback API", targetArtifact: "animation.js", status: "pending" });
+    missing.push("animation.js");
+  }
+  // Scripts first, so index.html is written knowing their names and APIs; styles.css before index.html for its class names.
+  const rank = (p: string) => (/\.js$/i.test(p) ? 0 : /\.css$/i.test(p) ? 1 : /\.html?$/i.test(p) ? 2 : 3);
+  const ordered = [...kept, ...added]
+    .map((t, i) => ({ t, i }))
+    .sort((x, y) => rank(x.t.targetArtifact) - rank(y.t.targetArtifact) || x.i - y.i)
+    .map((x) => x.t);
+  ws.tasks.splice(0, ws.tasks.length, ...ordered, {
+    id: 0,
+    title: "In-browser WebM video export (built-in utility)",
+    targetArtifact: "recorder.js",
+    status: "pending",
+    template: "animation:recorder.js",
+  });
   ws.metadata = { ...ws.metadata, archetype: "ANIMATION_WEB" };
-  return ANIMATION_HARNESS.filter((f) => !planned.has(f));
+  return planned.has("recorder.js") ? missing : [...missing, "recorder.js"];
 }
 
 export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "metadata"> & { userPrompt?: string }): string[] {

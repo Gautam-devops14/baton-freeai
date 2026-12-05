@@ -33,13 +33,15 @@ export function checkHtmlStructure(html: string): string | undefined {
   return undefined;
 }
 
-/** ANIMATION_WEB: animation.js must plug into the built-in index.html and recorder.js. */
-export function checkAnimationContract(content: string): string | undefined {
-  if (!/requestAnimationFrame\s*\(/.test(content)) return "animation.js has no requestAnimationFrame loop";
-  if (!/window\.baton\s*=/.test(content)) return "animation.js must expose window.baton = { play, pause, restart, setSpeed, isPlaying, durationMs }";
-  const missing = ["play", "pause", "restart", "setSpeed", "durationMs"].filter((k) => !new RegExp(`\\b${k}\\b`).test(content));
-  if (missing.length) return `window.baton is missing ${missing.join(", ")}`;
-  if (/^\s*(import|export)\s/m.test(content)) return "animation.js must be a plain script (no import/export): index.html loads it with <script defer>";
+/** ANIMATION_WEB: the model's own files must still work with recorder.js and from file://. */
+export function checkAnimationFile(path: string, content: string): string | undefined {
+  const e = ext(path);
+  if (e === "html" || e === "htm") {
+    if (!/<script[^>]*\bsrc\s*=\s*["']?(\.\/)?recorder\.js/i.test(content)) return `${path} must load recorder.js (<script src="recorder.js" defer>) for video export`;
+    if (/<script[^>]*type\s*=\s*["']?module/i.test(content)) return `${path} must use classic scripts (no type="module"), so the page also works when opened from disk`;
+  }
+  if (e === "js" && path !== "recorder.js" && /^\s*(import|export)\s/m.test(content))
+    return `${path} must be a plain script (no import/export): index.html loads it with <script defer>`;
   return undefined;
 }
 
@@ -48,7 +50,8 @@ export function evaluateArtifact(path: string, content: string, archetype?: stri
   const basic = checkArtifact(path, content); // empty, JSON.parse, fences, chatter, braces, svg, </html>
   if (basic) return basic;
   const e = ext(path);
-  if (e === "html" || e === "htm") return checkHtmlStructure(content);
-  if (archetype === "ANIMATION_WEB" && path === "animation.js") return checkAnimationContract(content);
+  const structure = e === "html" || e === "htm" ? checkHtmlStructure(content) : undefined;
+  if (structure) return structure;
+  if (archetype === "ANIMATION_WEB") return checkAnimationFile(path, content);
   return undefined;
 }

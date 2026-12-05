@@ -4,7 +4,7 @@
 
 import { evaluateArtifact } from "./evaluator.js";
 import { mediaRule } from "./media.js";
-import { ANIMATION_CONTRACT, animationTemplate, ANIMATION_TEMPLATE_FILES, type AnimationTemplateFile } from "./templates/animation.js";
+import { ANIMATION_CANVAS_RULES, ANIMATION_CONTRACT, ANIMATION_RECORDER_JS } from "./templates/animation.js";
 import { chatCompletion, isCancelled, isTransient, ProviderError, sleepUnlessCancelled, stepDeadlineMs } from "../providers/client.js";
 import type { BatonTask, BatonWorkspace, ChatMessage, ProviderTarget } from "../types.js";
 import { backoffRounds, countdownSleep, fullJitterDelay } from "./retry.js";
@@ -108,7 +108,7 @@ export function buildTaskPrompt(
       mode === "edit"
         ? `## Your assignment\nChange \`${task.targetArtifact}\`: ${task.title}\n\n${EDIT_FORMAT}`
         : `## Your assignment\nProduce the full contents of \`${task.targetArtifact}\`: ${task.title}` +
-          (ws.metadata?.archetype === "ANIMATION_WEB" && task.targetArtifact === "animation.js" ? `\n\n${ANIMATION_CONTRACT}` : ""),
+          (isAnimationCode(ws, task) ? `\n\n${ANIMATION_CONTRACT}` : ""),
     ],
   ];
   const system =
@@ -119,7 +119,8 @@ export function buildTaskPrompt(
         "fenced code block). No explanations."
       : "Output ONLY the complete contents of the requested artifact inside a single fenced code block. No " +
         "explanations before or after it, no placeholders, no ellipses.") +
-    (ws.taskType === "code" && mediaRule(task.targetArtifact) ? ` ${mediaRule(task.targetArtifact)}` : "");
+    (ws.taskType === "code" && mediaRule(task.targetArtifact) ? ` ${mediaRule(task.targetArtifact)}` : "") +
+    (isAnimationCode(ws, task) ? ` ${ANIMATION_CANVAS_RULES}` : "");
   const used = parts.filter((p): p is [keyof TaskPromptSections, string] => Boolean(p[1]));
   const sections: TaskPromptSections = { instructions: system.length, request: 0, context: 0 };
   for (const [kind, text] of used) sections[kind] += text.length;
@@ -158,14 +159,14 @@ const contextFullChars = () => Number(process.env.BATON_CONTEXT_FULL_CHARS ?? 12
  *  - everything else -> outline
  *  - nothing detected -> full text, newest first, up to BATON_CONTEXT_FULL_CHARS; the rest as outlines
  */
+/** A model-written html/js file of an ANIMATION_WEB project (gets the recorder contract and the canvas rules). */
+function isAnimationCode(ws: BatonWorkspace, task: BatonTask): boolean {
+  return ws.metadata?.archetype === "ANIMATION_WEB" && !task.template && /\.(html?|js)$/i.test(task.targetArtifact);
+}
+
 /** Content of a built-in template task, or undefined if the id is unknown. */
-export function renderTemplate(id: string, ws: BatonWorkspace): string | undefined {
-  const [kind, file] = id.split(":");
-  if (kind === "animation" && (ANIMATION_TEMPLATE_FILES as readonly string[]).includes(file)) {
-    const extra = ws.tasks.map((t) => t.targetArtifact).filter((p) => /\.js$/i.test(p) && !p.includes("/") && p !== "animation.js" && p !== "recorder.js");
-    return animationTemplate(file as AnimationTemplateFile, ws.conversation?.[0] ?? ws.userPrompt, extra);
-  }
-  return undefined;
+export function renderTemplate(id: string, _ws?: BatonWorkspace): string | undefined {
+  return id === "animation:recorder.js" ? ANIMATION_RECORDER_JS : undefined;
 }
 
 /** Outline size for other files in a follow-up rewrite step: ~100 tokens each. */

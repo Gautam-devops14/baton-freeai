@@ -5,7 +5,7 @@ import { ensureHarness, isAnimationProject, buildPlannerMessages } from "../src/
 import { orchestrate } from "../src/services/orchestrator.js";
 import { InMemoryWorkspaceStore } from "../src/services/storage.js";
 import { evaluateArtifact } from "../src/services/evaluator.js";
-import { ANIMATION_RECORDER_JS, animationIndexHtml, animationTitle } from "../src/services/templates/animation.js";
+import { ANIMATION_RECORDER_JS, ANIMATION_CANVAS_RULES } from "../src/services/templates/animation.js";
 import { PREVIEW_CSP } from "../src/services/preview.js";
 import { installFetch } from "./helpers.js";
 import type { BatonTask } from "../src/types.js";
@@ -48,63 +48,79 @@ test("ANIMATION_WEB intent: the example prompts are recognised; charts, dashboar
   assert.match(buildPlannerMessages({ taskType: "code", userPrompt: "x", artifacts: {}, tasks: [], metadata: {} } as any)[0].content, /5\. ANIMATION_WEB/);
 });
 
-test("ANIMATION_WEB harness: 3 built-in template files + animation.js from the model; extra scripts kept and mounted", () => {
+const GOOD_PAGE = `<!doctype html>
+<html><head><meta charset="utf-8"><title>Moon orbit</title><link rel="stylesheet" href="styles.css"></head>
+<body><canvas id="stage"></canvas><button id="exportVideo">Export</button><span id="recStatus"></span>
+<script src="animation.js" defer></script><script src="recorder.js" defer></script></body></html>`;
+
+test("ANIMATION_WEB harness: the model's own plan is kept; only recorder.js is built in (scripts, then css, then html)", () => {
   const ws = { tasks: tasks("index.html", "style.css", "physics.js", "app.js"), artifacts: {}, metadata: {}, userPrompt: "Create a physics simulation of projectile motion" };
   const added = ensureHarness(ws);
-  assert.deepEqual(added.sort(), ["animation.js", "recorder.js", "styles.css"]);
+  assert.deepEqual(added, ["recorder.js"]);
   assert.deepEqual(ws.tasks.map((t) => [t.targetArtifact, t.template ?? "model"]), [
-    ["styles.css", "animation:styles.css"],
-    ["index.html", "animation:index.html"],
     ["physics.js", "model"],
     ["app.js", "model"],
-    ["animation.js", "model"],
+    ["style.css", "model"],
+    ["index.html", "model"],
     ["recorder.js", "animation:recorder.js"],
   ]);
-  assert.deepEqual(ws.tasks.map((t) => t.id), [1, 2, 3, 4, 5, 6]);
+  assert.deepEqual(ws.tasks.map((t) => t.id), [1, 2, 3, 4, 5]);
   assert.equal((ws.metadata as any).archetype, "ANIMATION_WEB");
-  assert.deepEqual(ws.tasks[4].uses, ["index.html", "physics.js", "app.js"]);
-  const html = animationIndexHtml("Create a physics simulation of projectile motion", ["physics.js", "app.js"]);
-  assert.ok(html.indexOf('src="physics.js"') < html.indexOf('src="animation.js"') && html.indexOf('src="animation.js"') < html.indexOf('src="recorder.js"'));
 });
 
-test("index.html template: canvas, every control, stylesheet, scripts; title from the request; valid structure", () => {
-  const html = animationIndexHtml('Create an animated explanation of <gravity> & "orbits"');
-  for (const id of ["stage", "play", "pause", "restart", "speed", "exportVideo", "recStatus", "caption"]) assert.match(html, new RegExp(`id="${id}"`), id);
-  assert.match(html, /<link rel="stylesheet" href="styles\.css">/);
-  assert.match(html, /Export WebM\/Video/);
-  assert.match(html, /<title>Animated explanation of &lt;gravity&gt; &amp; &quot;orbits&quot;<\/title>/, "escaped");
-  assert.equal(evaluateArtifact("index.html", html), undefined);
-  assert.equal(animationTitle("Please build me an interactive Canvas animation."), "Interactive Canvas animation");
+test("ANIMATION_WEB harness: a thin plan gets index.html, styles.css and a scene script as model tasks; a planned recorder.js becomes the utility", () => {
+  const ws = { tasks: tasks("index.html", "recorder.js"), artifacts: {}, metadata: { archetype: "ANIMATION_WEB" }, userPrompt: "show how the heart pumps blood" };
+  assert.deepEqual(ensureHarness(ws).sort(), ["animation.js", "styles.css"]);
+  assert.deepEqual(ws.tasks.map((t) => [t.targetArtifact, t.template ?? "model"]), [
+    ["animation.js", "model"],
+    ["styles.css", "model"],
+    ["index.html", "model"],
+    ["recorder.js", "animation:recorder.js"],
+  ]);
 });
 
-test("evaluator enforces the animation.js contract only for ANIMATION_WEB", () => {
+test("canvas rules: centered coordinates and visible pacing", () => {
+  assert.match(ANIMATION_CANVAS_RULES, /canvas\.width \/ 2 \+ Math\.cos\(angle\) \* r/);
+  assert.match(ANIMATION_CANVAS_RULES, /canvas\.height \/ 2 \+ Math\.sin\(angle\) \* r/);
+  assert.match(ANIMATION_CANVAS_RULES, /omega = \(2 \* Math\.PI\) \/ periodSeconds/);
+  assert.match(ANIMATION_CANVAS_RULES, /1-2 visible revolutions/);
+  assert.match(ANIMATION_CANVAS_RULES, /6\.674e-11/);
+});
+
+test("evaluator: ANIMATION_WEB pages must load recorder.js with classic scripts; scene scripts must not use import/export", () => {
+  assert.equal(evaluateArtifact("index.html", GOOD_PAGE, "ANIMATION_WEB"), undefined);
+  assert.match(evaluateArtifact("index.html", GOOD_PAGE.replace('<script src="recorder.js" defer></script>', ""), "ANIMATION_WEB")!, /must load recorder\.js/);
+  assert.match(evaluateArtifact("index.html", GOOD_PAGE.replace('src="animation.js"', 'type="module" src="animation.js"'), "ANIMATION_WEB")!, /classic scripts/);
   assert.equal(evaluateArtifact("animation.js", GOOD_SCENE, "ANIMATION_WEB"), undefined);
-  assert.match(evaluateArtifact("animation.js", "setInterval(draw, 16);", "ANIMATION_WEB")!, /requestAnimationFrame/);
-  assert.match(evaluateArtifact("animation.js", "requestAnimationFrame(f);", "ANIMATION_WEB")!, /window\.baton/);
-  assert.match(evaluateArtifact("animation.js", "requestAnimationFrame(f); window.baton = { play, pause };", "ANIMATION_WEB")!, /missing restart, setSpeed, durationMs/);
-  assert.match(evaluateArtifact("animation.js", "import x from './x.js';\n" + GOOD_SCENE, "ANIMATION_WEB")!, /no import\/export/);
-  assert.equal(evaluateArtifact("animation.js", "requestAnimationFrame(f);", undefined), undefined, "other archetypes unaffected");
+  assert.match(evaluateArtifact("orbit.js", "import x from './x.js';\n" + GOOD_SCENE, "ANIMATION_WEB")!, /no import\/export/);
+  assert.equal(evaluateArtifact("index.html", GOOD_PAGE.replace('<script src="recorder.js" defer></script>', ""), undefined), undefined, "other archetypes unaffected");
 });
 
-test("end to end: an animation request costs 2 model calls (plan + scene); a scene that breaks the contract is repaired once", async () => {
-  const sceneCalls: string[] = [];
+test("end to end: the model writes page, styles and scene (with the canvas rules); only recorder.js is built in; a page without recorder.js is repaired once", async () => {
+  const calls: Array<{ system: string; user: string }> = [];
+  let pageCalls = 0;
   installFetch(({ body }) => {
-    if (isPlanner(body)) return reply('{"decisions":{"archetype":"ANIMATION_WEB"},"tasks":[{"title":"Page","targetArtifact":"index.html"},{"title":"Orbit scene","targetArtifact":"animation.js"}]}');
+    if (isPlanner(body)) return reply('{"decisions":{"archetype":"ANIMATION_WEB"},"tasks":[{"title":"Page","targetArtifact":"index.html"},{"title":"Space styles","targetArtifact":"styles.css"},{"title":"Orbit scene","targetArtifact":"animation.js"}]}');
     const user = String(body.messages[1].content);
-    sceneCalls.push(user);
-    return reply(sceneCalls.length === 1 ? "```js\nsetInterval(draw, 16);\n```" : "```js\n" + GOOD_SCENE + "\n```");
+    calls.push({ system: String(body.messages[0].content), user });
+    if (/`styles\.css`/.test(user.split("## Your assignment")[1] ?? "")) return reply("```css\nbody { background: #000; }\n```");
+    if (/`animation\.js`/.test(user.split("## Your assignment")[1] ?? "")) return reply("```js\n" + GOOD_SCENE + "\n```");
+    pageCalls++;
+    return reply("```html\n" + (pageCalls === 1 ? GOOD_PAGE.replace('<script src="recorder.js" defer></script>', "") : GOOD_PAGE) + "\n```");
   });
   const res: any = await orchestrate({ userPrompt: "Visualize how the moon orbits the earth", keys: { groqApiKey: "g" } }, new InMemoryWorkspaceStore());
   assert.equal(res.status, "success");
   assert.deepEqual(Object.keys(res.artifacts).sort(), ["animation.js", "index.html", "recorder.js", "styles.css"]);
   assert.equal(res.artifacts["recorder.js"], ANIMATION_RECORDER_JS);
-  assert.match(res.artifacts["index.html"], /id="exportVideo"/);
-  assert.equal(sceneCalls.length, 2, "scene + one repair; template files cost nothing");
-  assert.match(sceneCalls[0], /animation\.js contract/);
-  assert.match(sceneCalls[1], /requestAnimationFrame loop/);
-  const templateLogs = res.executionLogs.filter((l: any) => /built-in template, 0 tokens/.test(l.message));
-  assert.equal(templateLogs.length, 3);
-  assert.ok(res.executionLogs.some((l: any) => /added missing harness files? so the project runs: .*recorder\.js/.test(l.message)));
+  assert.doesNotMatch(res.artifacts["index.html"], /Visualize how the moon/, "no raw prompt injected into the page");
+  assert.equal(calls.length, 4, "scene + styles + page + one page repair");
+  const scene = calls.find((c) => /`animation\.js`/.test(c.user.split("## Your assignment")[1] ?? ""))!;
+  assert.match(scene.system, /canvas\.width \/ 2 \+ Math\.cos\(angle\) \* r/);
+  assert.match(scene.user, /recorder\.js is a ready-made utility/);
+  assert.doesNotMatch(calls.find((c) => /`styles\.css`/.test(c.user.split("## Your assignment")[1] ?? ""))!.system, /Canvas animation rules/);
+  assert.equal(pageCalls, 2);
+  assert.equal(res.executionLogs.filter((l: any) => /built-in template, 0 tokens/.test(l.message)).length, 1);
+  assert.ok(res.executionLogs.some((l: any) => /added missing harness files? so the project runs: recorder\.js/.test(l.message)));
 });
 
 test("preview sandbox allows the WebM download", () => {
