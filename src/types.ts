@@ -12,6 +12,8 @@ export interface BatonTask {
   assignedModel?: string;
   /** Earlier files this file must match (from the plan). Only these are sent in full; the rest as outlines. */
   uses?: string[];
+  /** Written by Baton from a built-in template instead of a model (0 tokens), e.g. "animation:recorder.js". */
+  template?: string;
 }
 
 export type LogEvent = "plan" | "execute" | "failover" | "complete";

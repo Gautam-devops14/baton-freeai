@@ -8,7 +8,8 @@ const TYPES: Record<string, string> = {
   svg: "image/svg+xml", txt: "text/plain; charset=utf-8", md: "text/plain; charset=utf-8",
 };
 
-export const PREVIEW_CSP = "sandbox allow-scripts allow-forms allow-modals allow-popups";
+// allow-downloads: the in-browser video export (recorder.js) saves a WebM via a blob: link.
+export const PREVIEW_CSP = "sandbox allow-scripts allow-forms allow-modals allow-popups allow-downloads";
 
 export function contentTypeFor(path: string): string {
   return TYPES[path.toLowerCase().split(".").pop() ?? ""] ?? "text/plain; charset=utf-8";

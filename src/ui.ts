@@ -436,7 +436,7 @@ export const UI_HTML = /* html */ `<!doctype html>
     <button type="button" class="btn-s" id="pvReload"><span class="ico" data-icon="refresh"></span><span class="txt">Reload</span></button>
     <a class="btn-s" id="pvOpen" target="_blank" rel="noopener"><span class="ico" data-icon="globe"></span><span class="txt">New tab</span></a>
     <button type="button" class="ghost" id="closePreview" aria-label="Close"><span class="ico" data-icon="x"></span></button></span></div>
-  <div class="dlg-body"><div class="pv-stage" id="pvStage"><iframe id="pvFrame" title="Live preview" sandbox="allow-scripts allow-forms allow-modals allow-popups"></iframe></div>
+  <div class="dlg-body"><div class="pv-stage" id="pvStage"><iframe id="pvFrame" title="Live preview" sandbox="allow-scripts allow-forms allow-modals allow-popups allow-downloads"></iframe></div>
   <div class="pv-note">Runs in a sandbox: the app can't see Baton or your API keys. Saved data (localStorage) resets when you reload.</div></div>
 </dialog>
 

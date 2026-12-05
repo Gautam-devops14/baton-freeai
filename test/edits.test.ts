@@ -25,7 +25,7 @@ test("applyEdits: applies every block, tolerates trailing spaces, and refuses pa
   assert.equal(ws.ok, true);
   const bad = applyEdits(PAGE, "<<<<<<< SEARCH\n<button id=\"add\">Add</button>\n=======\nX\n>>>>>>> REPLACE\n<<<<<<< SEARCH\nnot in the file\n=======\nY\n>>>>>>> REPLACE");
   assert.equal(bad.ok, false);
-  assert.match(bad.error!, /edit 2: SEARCH text not found/);
+  assert.match(bad.error!, /edit 2: exact: not found; normalized: not found; fuzzy: /);
   assert.equal(applyEdits(PAGE, "no blocks here").ok, false);
 });
 
@@ -85,7 +85,7 @@ test("edit blocks: CRLF, indentation and small typos still apply; the replacemen
   const r1 = applyEdits(file, "<<<<<<< SEARCH\n  const x = 1;\n  return x;\n=======\n  const x = 2;\n  return x * 2;\n>>>>>>> REPLACE");
   assert.equal(r1.ok, true);
   assert.equal(r1.content, "function a() {\n    const x = 2;\n    return x * 2;\n}\n");
-  assert.deepEqual(r1.matches, ["indent"]);
+  assert.deepEqual(r1.matches, ["normalized"]);
   // A slightly mis-copied SEARCH line (typo) is matched fuzzily.
   const page = "<ul>\n  <li class=\"item\">Buy milk and eggs today</li>\n  <li class=\"item\">Walk the dog</li>\n</ul>\n";
   const r2 = applyEdits(page, "<<<<<<< SEARCH\n  <li class=\"item\">Buy milk and egs today</li>\n=======\n  <li class=\"item done\">Buy milk and eggs today</li>\n>>>>>>> REPLACE");

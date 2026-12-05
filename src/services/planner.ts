@@ -62,6 +62,12 @@ export const HARNESS_CONTRACT = [
     "main.py with an if __name__ == \"__main__\": block.",
   "4. DATABASE_DATA (SQL, schemas, migrations): schema.sql (tables and constraints) paired with seed.sql (mock data so queries can be " +
     "tested immediately).",
+  "5. ANIMATION_WEB (animated explanations, visualizations of how something works, physics or math simulations, educational " +
+    "explainer videos, characters moving through a scene, interactive canvas animations): set \"archetype\": \"ANIMATION_WEB\" and plan " +
+    "index.html, styles.css, animation.js and recorder.js. Baton writes index.html (canvas + play/pause/restart/speed/export controls), " +
+    "styles.css and recorder.js (in-browser WebM export) itself; animation.js holds the whole scene. Choose this by meaning, not keywords " +
+    "(\"show how a black hole bends light\" and \"animate five characters walking through a city\" are both ANIMATION_WEB; a static chart " +
+    "or a dashboard is not).",
   "RULE: even if the user gives an exact list of files (e.g. \"build these 5 JS files\" or \"build me user and order models\"), ALSO plan " +
     "the archetype's harness files so the project is immediately runnable. Harness files count toward the plan; never skip them to save files.",
 ].join("\n");
@@ -218,7 +224,55 @@ const NODE_HINT = /\b(express|fastify|koa|hapi|node\.?js|nest\.?js|socket\.io|sq
  * Enforce the harness contract in code too (models forget): add the glue file a project can't run without.
  * Only adds files that are missing from both the plan and the existing project. Returns what was added.
  */
-export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "metadata">): string[] {
+/** Strong local signals for an animation request (the planner's own archetype choice is the main, semantic signal). */
+const ANIMATION_INTENT =
+  /\b(animat\w*|simulat\w*|explainer|motion graphics?|visuali[sz]e how|visual(ly)? explain\w*|visual explanation|educational (video|animation|clip)|video (that |which )?explain\w*|canvas (animation|scene)|(walk|run|fly|move|drive)s? (through|across|around) (a|the) )/i;
+const ANIMATION_HARNESS = ["index.html", "styles.css", "animation.js", "recorder.js"];
+
+/** Is this a new ANIMATION_WEB project? Follow-ups to existing projects are never converted. */
+export function isAnimationProject(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "metadata"> & { userPrompt?: string }): boolean {
+  if (Object.keys(ws.artifacts ?? {}).length) return false;
+  if (/animation/i.test(String(ws.metadata?.archetype ?? ""))) return true;
+  if (ws.metadata?.archetype && !/^(client_web|web)$/i.test(String(ws.metadata.archetype))) return false; // planner chose a backend/data archetype
+  const backend = ws.tasks.some((t) => /\.(py|sql|go|java|rb|php)$|(^|\/)(server|package)\.(js|json|ts)$/i.test(t.targetArtifact));
+  return !backend && ANIMATION_INTENT.test(ws.userPrompt ?? "");
+}
+
+/**
+ * ANIMATION_WEB: index.html, styles.css and recorder.js come from Baton's built-in templates (0 tokens, controls and
+ * export always work); animation.js is the model's job. Extra planned scripts are kept and mounted by index.html.
+ */
+function applyAnimationHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "metadata">): string[] {
+  const planned = new Map(ws.tasks.map((t) => [t.targetArtifact, t]));
+  const extras = ws.tasks.filter((t) => !ANIMATION_HARNESS.includes(t.targetArtifact) && t.targetArtifact !== "style.css" && !/\.(html?|css)$/i.test(t.targetArtifact));
+  const tpl = (file: string, title: string): BatonTask => ({ id: 0, title, targetArtifact: file, status: "pending", template: `animation:${file}` });
+  const scene = planned.get("animation.js");
+  const extraJs = extras.map((t) => t.targetArtifact).filter((p) => /\.js$/i.test(p));
+  ws.tasks.splice(
+    0,
+    ws.tasks.length,
+    tpl("styles.css", "Dark, responsive styles (built-in)"),
+    tpl("index.html", "Canvas host with play, pause, restart, speed and video export controls (built-in)"),
+    ...extras,
+    {
+      id: 0,
+      title: scene?.title ?? "The animated scene: timeline, drawing and playback API",
+      targetArtifact: "animation.js",
+      status: "pending",
+      uses: [...new Set(["index.html", ...(scene?.uses ?? []), ...extraJs])].filter((p) => p !== "animation.js"),
+    },
+    tpl("recorder.js", "In-browser WebM video export (built-in)"),
+  );
+  ws.metadata = { ...ws.metadata, archetype: "ANIMATION_WEB" };
+  return ANIMATION_HARNESS.filter((f) => !planned.has(f));
+}
+
+export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "metadata"> & { userPrompt?: string }): string[] {
+  if (isAnimationProject(ws)) {
+    const added = applyAnimationHarness(ws);
+    ws.tasks.forEach((t, i) => (t.id = i + 1));
+    return added;
+  }
   const have = new Set([...ws.tasks.map((t) => t.targetArtifact), ...Object.keys(ws.artifacts ?? {})]);
   const all = [...have];
   const decisions = Object.values(ws.metadata ?? {}).join(" ");

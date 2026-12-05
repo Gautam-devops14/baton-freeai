@@ -33,11 +33,22 @@ export function checkHtmlStructure(html: string): string | undefined {
   return undefined;
 }
 
+/** ANIMATION_WEB: animation.js must plug into the built-in index.html and recorder.js. */
+export function checkAnimationContract(content: string): string | undefined {
+  if (!/requestAnimationFrame\s*\(/.test(content)) return "animation.js has no requestAnimationFrame loop";
+  if (!/window\.baton\s*=/.test(content)) return "animation.js must expose window.baton = { play, pause, restart, setSpeed, isPlaying, durationMs }";
+  const missing = ["play", "pause", "restart", "setSpeed", "durationMs"].filter((k) => !new RegExp(`\\b${k}\\b`).test(content));
+  if (missing.length) return `window.baton is missing ${missing.join(", ")}`;
+  if (/^\s*(import|export)\s/m.test(content)) return "animation.js must be a plain script (no import/export): index.html loads it with <script defer>";
+  return undefined;
+}
+
 /** Returns a short problem description, or undefined when the file passes. */
-export function evaluateArtifact(path: string, content: string): string | undefined {
+export function evaluateArtifact(path: string, content: string, archetype?: string): string | undefined {
   const basic = checkArtifact(path, content); // empty, JSON.parse, fences, chatter, braces, svg, </html>
   if (basic) return basic;
   const e = ext(path);
   if (e === "html" || e === "htm") return checkHtmlStructure(content);
+  if (archetype === "ANIMATION_WEB" && path === "animation.js") return checkAnimationContract(content);
   return undefined;
 }

@@ -3,6 +3,8 @@
 // from the shared workspace, so any model can pick up where another stopped.
 
 import { evaluateArtifact } from "./evaluator.js";
+import { mediaRule } from "./media.js";
+import { ANIMATION_CONTRACT, animationTemplate, ANIMATION_TEMPLATE_FILES, type AnimationTemplateFile } from "./templates/animation.js";
 import { chatCompletion, isCancelled, isTransient, ProviderError, sleepUnlessCancelled, stepDeadlineMs } from "../providers/client.js";
 import type { BatonTask, BatonWorkspace, ChatMessage, ProviderTarget } from "../types.js";
 import { backoffRounds, countdownSleep, fullJitterDelay } from "./retry.js";
@@ -105,7 +107,8 @@ export function buildTaskPrompt(
       "instructions",
       mode === "edit"
         ? `## Your assignment\nChange \`${task.targetArtifact}\`: ${task.title}\n\n${EDIT_FORMAT}`
-        : `## Your assignment\nProduce the full contents of \`${task.targetArtifact}\`: ${task.title}`,
+        : `## Your assignment\nProduce the full contents of \`${task.targetArtifact}\`: ${task.title}` +
+          (ws.metadata?.archetype === "ANIMATION_WEB" && task.targetArtifact === "animation.js" ? `\n\n${ANIMATION_CONTRACT}` : ""),
     ],
   ];
   const system =
@@ -115,7 +118,8 @@ export function buildTaskPrompt(
       ? "Output ONLY edit blocks that change the current file (or, for a near-total rewrite, the complete file in one " +
         "fenced code block). No explanations."
       : "Output ONLY the complete contents of the requested artifact inside a single fenced code block. No " +
-        "explanations before or after it, no placeholders, no ellipses.");
+        "explanations before or after it, no placeholders, no ellipses.") +
+    (ws.taskType === "code" && mediaRule(task.targetArtifact) ? ` ${mediaRule(task.targetArtifact)}` : "");
   const used = parts.filter((p): p is [keyof TaskPromptSections, string] => Boolean(p[1]));
   const sections: TaskPromptSections = { instructions: system.length, request: 0, context: 0 };
   for (const [kind, text] of used) sections[kind] += text.length;
@@ -154,6 +158,16 @@ const contextFullChars = () => Number(process.env.BATON_CONTEXT_FULL_CHARS ?? 12
  *  - everything else -> outline
  *  - nothing detected -> full text, newest first, up to BATON_CONTEXT_FULL_CHARS; the rest as outlines
  */
+/** Content of a built-in template task, or undefined if the id is unknown. */
+export function renderTemplate(id: string, ws: BatonWorkspace): string | undefined {
+  const [kind, file] = id.split(":");
+  if (kind === "animation" && (ANIMATION_TEMPLATE_FILES as readonly string[]).includes(file)) {
+    const extra = ws.tasks.map((t) => t.targetArtifact).filter((p) => /\.js$/i.test(p) && !p.includes("/") && p !== "animation.js" && p !== "recorder.js");
+    return animationTemplate(file as AnimationTemplateFile, ws.conversation?.[0] ?? ws.userPrompt, extra);
+  }
+  return undefined;
+}
+
 /** Outline size for other files in a follow-up rewrite step: ~100 tokens each. */
 export const FOLLOW_UP_OUTLINE_CHARS = 400;
 
@@ -197,6 +211,19 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
   for (const task of ws.tasks) {
     if (task.status === "completed") continue;
     task.status = "in_progress";
+    // Harness files Baton writes itself from a built-in template: no model call, 0 tokens.
+    if (task.template) {
+      const content = renderTemplate(task.template, ws);
+      if (content !== undefined) {
+        ws.artifacts[task.targetArtifact] = content;
+        task.status = "completed";
+        task.assignedProvider = "baton";
+        task.assignedModel = "template";
+        (ws.artifactOrigins ??= {})[task.targetArtifact] = { provider: "baton", model: "template", runId: ws.workspaceId, step: task.id };
+        log(ws, task.id, "execute", { provider: "baton", model: "template" }, `Generated ${task.targetArtifact} successfully (built-in template, 0 tokens)`);
+        continue;
+      }
+    }
     // Hard limit for this milestone across every provider, retry and wait (0 = no limit).
     const limitMs = stepDeadlineMs();
     const deadlineAt = limitMs > 0 ? Date.now() + limitMs : undefined;
@@ -279,7 +306,9 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
               log(ws, task.id, "failover", { ...target, model: result.model },
                 `${applied.error}; kept ${applied.edits} applied, asking only for the missing edit${applied.failed.length === 1 ? "" : "s"}`, result.usage);
               const again = buildTaskPrompt(ws, task, "edit");
-              const missing = applied.failed.map((f) => `Edit ${f.index} (SEARCH not found):\n${f.search}`).join("\n\n");
+              const missing = applied.failed
+                .map((f) => `Edit ${f.index} (${f.ambiguous ? "matches more than one place: include more surrounding lines so it is unique" : f.tiers[f.tiers.length - 1]}):\n${f.search}`)
+                .join("\n\n");
               const fixMessages = [
                 again.messages[0],
                 {
@@ -324,7 +353,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
         }
         // File check: a broken reply (invalid JSON, cut-off HTML, leftover fences, chatter, unclosed braces)
         // gets one more try with the problem spelled out. A second failure is kept with a warning.
-        const problem = evaluateArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact]);
+        const problem = evaluateArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact], ws.metadata?.archetype as string | undefined);
         let servedBy = result.model;
         if (problem) {
           log(ws, task.id, "failover", { ...target, model: result.model }, `file check failed for ${task.targetArtifact} (${problem}); asking again`);
@@ -344,7 +373,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
           attachBreakdown(ws, task.id, retry.model, buildCallBreakdown(retry.usage, full.sections, ws.artifacts[task.targetArtifact].length, retry.content.length));
           result.usage = retry.usage;
           servedBy = retry.model;
-          const still = evaluateArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact]);
+          const still = evaluateArtifact(task.targetArtifact, ws.artifacts[task.targetArtifact], ws.metadata?.archetype as string | undefined);
           if (still) {
             // Strict memory boundary: unverified text never enters the shared project files.
             markWasted(ws, task.id, retry.model);
