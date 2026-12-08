@@ -15,7 +15,7 @@ import { extractArtifactBody } from "./sanitize.js";
 import { outlineFile } from "./outline.js";
 import { applyEdits } from "./edits.js";
 import { directDependencies } from "./deps.js";
-import { estimateTokens } from "../providers/client.js";
+import { estimateTokens, fitsOutput, maxOutputTokens } from "../providers/client.js";
 import { contextFile, originLabel, recordContext } from "./context.js";
 
 const DEFAULT_COOLDOWN_MS = 60_000;
@@ -49,12 +49,34 @@ export function useEditMode(ws: BatonWorkspace, task: BatonTask): boolean {
   return process.env.BATON_EDIT_MODE !== "off" && current !== undefined && current.length >= editMinChars();
 }
 
-const EDIT_FORMAT =
+/** Files at least this big are only ever changed with edit blocks (a full rewrite risks a cut-off reply). */
+export const largeFileChars = () => Number(process.env.BATON_LARGE_FILE_CHARS ?? 6000);
+
+const EDIT_BLOCKS =
   "Reply ONLY with one or more edit blocks in exactly this format, and nothing else:\n" +
   "<<<<<<< SEARCH\n(exact lines copied from the current file)\n=======\n(the new lines)\n>>>>>>> REPLACE\n" +
   "SEARCH must match the current file exactly, including indentation. Keep each block small: include only the lines " +
-  "that change plus a line or two around them so the match is unique. If the change rewrites most of the file, reply " +
-  "with the complete new file in a single fenced code block instead.";
+  "that change plus a line or two around them so the match is unique.";
+const EDIT_FORMAT = `${EDIT_BLOCKS} If the change rewrites most of the file, reply with the complete new file in a single fenced code block instead.`;
+const EDIT_FORMAT_LARGE =
+  `${EDIT_BLOCKS} This file is large: NEVER send the whole file (it would be cut off). Use as many edit blocks as the change needs.`;
+
+/**
+ * Where to send a full rewrite of a big file: the current model if it can write that many tokens (output cap and
+ * tokens/minute cap), else the first other provider that can, else the one with the biggest output cap.
+ */
+export function routeFullRewrite(
+  fileChars: number,
+  inputTokens: number,
+  current: ProviderTarget,
+  all: ProviderTarget[],
+): { target: ProviderTarget; maxTokens: number; rerouted: boolean; fits: boolean } {
+  const needed = Math.ceil((fileChars / 3.5) * 1.25) + 256;
+  const options = [current, ...all.filter((t) => t.provider !== current.provider)];
+  const fit = options.find((t) => fitsOutput(t.provider, t.model, inputTokens, needed));
+  const pick = fit ?? [...options].sort((a, b) => maxOutputTokens(b.provider, b.model) - maxOutputTokens(a.provider, a.model))[0];
+  return { target: pick, maxTokens: Math.min(maxOutputTokens(pick.provider, pick.model), Math.ceil(needed * 1.3)), rerouted: pick !== current, fits: Boolean(fit) };
+}
 
 export function buildTaskPrompt(
   ws: BatonWorkspace,
@@ -107,7 +129,7 @@ export function buildTaskPrompt(
     [
       "instructions",
       mode === "edit"
-        ? `## Your assignment\nChange \`${task.targetArtifact}\`: ${task.title}\n\n${EDIT_FORMAT}`
+        ? `## Your assignment\nChange \`${task.targetArtifact}\`: ${task.title}\n\n${(ws.artifacts[task.targetArtifact]?.length ?? 0) >= largeFileChars() ? EDIT_FORMAT_LARGE : EDIT_FORMAT}`
         : `## Your assignment\nProduce the full contents of \`${task.targetArtifact}\`: ${task.title}` +
           (isAnimationCode(ws, task) ? `\n\n${ANIMATION_CONTRACT}` : ""),
     ],
@@ -242,6 +264,18 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
       return true;
     };
     const sleep = (ms: number) => sleepUnlessCancelled(ms, ws.signal);
+    /** A full rewrite of a big file goes to a model that can write it in one reply (small files: unchanged). */
+    const bigRewrite = (fileChars: number, messages: ChatMessage[], current: ProviderTarget): { target: ProviderTarget; maxTokens?: number } => {
+      if (fileChars < largeFileChars()) return { target: current };
+      const r = routeFullRewrite(fileChars, estimateTokens(messages.map((m) => m.content).join("\n")), current, opts.targets);
+      if (r.rerouted || !r.fits) {
+        log(ws, task.id, "failover", { provider: r.target.provider, model: r.target.model },
+          r.fits
+            ? `full rewrite of ${task.targetArtifact} (${Math.round(fileChars / 1024)} KB) won't fit ${current.provider}'s output limit; routed to ${r.target.provider}`
+            : `no model can surely fit a full rewrite of ${task.targetArtifact} (${Math.round(fileChars / 1024)} KB); trying ${r.target.provider}, the largest output limit`);
+      }
+      return { target: r.target, maxTokens: r.maxTokens };
+    };
     const editMode = useEditMode(ws, task);
     const original = ws.artifacts[task.targetArtifact]; // restored before any retry
     const { messages, sections } = buildTaskPrompt(ws, task, editMode ? "edit" : "full");
@@ -279,7 +313,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
       try {
         const result = await chatCompletion(target, messages, {
           retryOverloaded: isLast, // last resort: a short wait beats failing the task
-          passOnPacing: !isLast, // a long tokens/min wait: hand off to the next provider instead
+          canPassBaton: !isLast, // a long tokens/min wait: hand off to the next provider instead
           ...traceFor(ws, task.id),
           deadlineAt,
         });
@@ -294,7 +328,11 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
             ws.artifacts[task.targetArtifact] = applied.content!;
             note = ` (edited in place: ${applied.edits} change${applied.edits === 1 ? "" : "s"}${fuzzyNote(applied.matches)})`;
             attachBreakdown(ws, task.id, result.model, buildCallBreakdown(result.usage, sections, applied.writtenChars, result.content.length));
-          } else if (!/<<<<<<< SEARCH/.test(result.content) && asFile.length >= current.length * 0.6) {
+          } else if (
+            !/<<<<<<< SEARCH/.test(result.content) &&
+            asFile.length >= current.length * 0.6 &&
+            (current.length < largeFileChars() || !evaluateArtifact(task.targetArtifact, asFile, ws.metadata?.archetype as string | undefined))
+          ) {
             // The model chose to send the whole new file (allowed for big changes).
             ws.artifacts[task.targetArtifact] = asFile;
             attachBreakdown(ws, task.id, result.model, buildCallBreakdown(result.usage, sections, asFile.length, result.content.length));
@@ -344,7 +382,8 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
               log(ws, task.id, "failover", { ...target, model: result.model }, `edit blocks didn't apply (${applied.error}); asking for the full file instead`, result.usage);
               if (!applied.failed?.length) attachBreakdown(ws, task.id, result.model, { wasted: result.usage.totalTokens });
               const full = buildTaskPrompt(ws, task, "full");
-              const retry = await chatCompletion({ ...target, model: result.model, fallbackModels: [] }, full.messages, { ...traceFor(ws, task.id) });
+              const route = bigRewrite(current.length, full.messages, { ...target, model: result.model, fallbackModels: [] });
+              const retry = await chatCompletion(route.target, full.messages, { ...traceFor(ws, task.id), ...(route.maxTokens ? { maxTokens: route.maxTokens } : {}) });
               ws.artifacts[task.targetArtifact] = extractArtifactBody(retry.content, task.targetArtifact);
               attachBreakdown(ws, task.id, retry.model, buildCallBreakdown(retry.usage, full.sections, ws.artifacts[task.targetArtifact].length, retry.content.length));
               result.usage = retry.usage;
@@ -371,7 +410,8 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
               content: `${full.messages[1].content}\n\n## Note\nA previous reply for this file had a problem: ${problem}. Output ONLY the complete file in a single fenced code block.`,
             },
           ];
-          const retry = await chatCompletion(target, fixMessages, { ...traceFor(ws, task.id) });
+          const route = bigRewrite((original ?? ws.artifacts[task.targetArtifact] ?? "").length, fixMessages, target);
+          const retry = await chatCompletion(route.target, fixMessages, { ...traceFor(ws, task.id), ...(route.maxTokens ? { maxTokens: route.maxTokens } : {}) });
           ws.artifacts[task.targetArtifact] = extractArtifactBody(retry.content, task.targetArtifact);
           attachBreakdown(ws, task.id, retry.model, buildCallBreakdown(retry.usage, full.sections, ws.artifacts[task.targetArtifact].length, retry.content.length));
           result.usage = retry.usage;

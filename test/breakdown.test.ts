@@ -51,7 +51,7 @@ test("a run records where its tokens went (per call and in total), also in /api/
     return reply("Here you go:\n```js\n" + "const a = 1;\n".repeat(20) + "```", { prompt_tokens: 800, completion_tokens: 200, total_tokens: 1000, completion_tokens_details: { reasoning_tokens: 40 } });
   });
   const app = buildServer({ history: new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-bd-"))), store: new InMemoryWorkspaceStore() });
-  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "todo app", keys: { groqApiKey: "g" } } })).json();
+  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a todo app", keys: { groqApiKey: "g" } } })).json();
   const b = out.breakdown;
   assert.equal(b.understanding, 350, "the planning call");
   assert.equal(b.thinking, 80, "2 build calls x 40 reasoning tokens");
@@ -75,7 +75,7 @@ test("tokens spent on an unusable plan count as 'wasted'", async () => {
       : reply("<h1>x</h1>", { prompt_tokens: 50, completion_tokens: 10, total_tokens: 60 });
   });
   const app = buildServer({ history: new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-bd2-"))), store: new InMemoryWorkspaceStore() });
-  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "page", keys: { geminiApiKey: "m", groqApiKey: "g" } } })).json();
+  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a page", keys: { geminiApiKey: "m", groqApiKey: "g" } } })).json();
   assert.equal(out.breakdown.wasted, 120);
   assert.equal(out.breakdown.understanding, 120);
 });

@@ -62,7 +62,7 @@ test("an OpenRouter key alone is enough to run a project", async () => {
       : reply("<h1>hi</h1>");
   });
   const app = buildServer({ history: new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-or-"))), store: new InMemoryWorkspaceStore() });
-  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "hello page", keys: { openrouterApiKey: "sk-or-x" } } })).json();
+  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a hello page", keys: { openrouterApiKey: "sk-or-x" } } })).json();
   assert.equal(out.status, "success");
   assert.deepEqual(out.providers ?? (await app.inject({ method: "GET", url: `/api/history/${out.historyId}` })).json().providers, ["openrouter"]);
 });

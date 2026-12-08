@@ -6,6 +6,7 @@ import type { CallTrace, ChatMessage, ProviderTarget, TokenUsage } from "../type
 import { listModels, rankModels } from "./discovery.js";
 import { rememberCall } from "./trace.js";
 import { maxPacingWaitMs, outputReserve, pacerMaxWaitMs, pacerWait, recordTokens, tpmLimit } from "./pacer.js";
+import { tripCircuit } from "./circuitBreaker.js";
 import {
   clearProviderBusy,
   getDiscoveredModel,
@@ -88,11 +89,14 @@ export class ProviderError extends Error {
   circuitOpen?: string;
   /** Set when the provider was skipped because pacing under its tokens/minute cap would take this long (no request sent). */
   pacingWaitMs?: number;
+  /** HTTP 413 / context too long: this payload is too big for the provider, so none of its models are tried. */
+  tooLarge?: boolean;
 
   /** Short human-readable reason used in execution logs. */
   get reason(): string {
     if (this.circuitOpen) return this.circuitOpen;
     if (this.pacingWaitMs !== undefined) return `busy for ${Math.ceil(this.pacingWaitMs / 1000)}s (tokens/min pacing)`;
+    if (this.tooLarge) return `HTTP ${this.status ?? 413} request too large for this provider; skipped its other models for this payload`;
     const base = this.baseReason();
     const showDetail = this.detail && ["client", "model_unavailable", "auth", "bad_response", "server", "timeout"].includes(this.kind);
     return showDetail ? `${base}: ${this.detail}` : base;
@@ -136,10 +140,10 @@ export interface ChatOptions {
    */
   retryOverloaded?: boolean;
   /**
-   * Skip this provider (instead of waiting) when tokens/minute pacing would wait longer than maxPacingWaitMs.
-   * The relay and planner set this whenever another provider comes after this one in the order.
+   * Another provider comes after this one in the order, so hand off instead of waiting or walking every model:
+   * a tokens/minute pacing wait over maxPacingWaitMs, or 2 overloaded (503) replies in a row, passes the baton.
    */
-  passOnPacing?: boolean;
+  canPassBaton?: boolean;
   /** Called for every provider HTTP call (start and end) — for live progress and the debug view. */
   onTrace?: (t: CallTrace) => void;
   /** Run/step the calls belong to, copied into each trace. */
@@ -169,7 +173,37 @@ function withHistory(err: ProviderError, skipped: SkippedModel[]): ProviderError
   e.model = err.model;
   e.accountLevel = err.accountLevel;
   e.pacingWaitMs = err.pacingWaitMs;
+  e.tooLarge = err.tooLarge;
+  e.circuitOpen = err.circuitOpen;
   return e;
+}
+
+/** Consecutive 503s from one provider before it is skipped (0 = off), and for how long. */
+const overloadTrip = () => Number(process.env.BATON_OVERLOAD_TRIP ?? 2);
+const overloadOpenMs = () => Number(process.env.BATON_OVERLOAD_OPEN_MS ?? 60_000);
+
+/**
+ * Most output tokens a provider/model can return in one reply (BATON_MAX_OUTPUT_TOKENS, e.g.
+ * "groq=8192,groq:openai/gpt-oss-120b=32768"). Used to route a big file rewrite to a model that can fit it.
+ */
+export function maxOutputTokens(provider: string, model: string): number {
+  const defaults: Record<string, number> = { groq: 8192, google: 65536, nvidia: 16384, openrouter: 16384, openai: 16384 };
+  let general = defaults[provider] ?? 8192;
+  for (const part of (process.env.BATON_MAX_OUTPUT_TOKENS ?? "").split(",").map((x) => x.trim()).filter(Boolean)) {
+    const [name, value] = part.split("=");
+    const n = Number(value);
+    if (!Number.isFinite(n) || n <= 0) continue;
+    if (name === `${provider}:${model}`) return n;
+    if (name === provider) general = n;
+  }
+  return general;
+}
+
+/** Can this provider/model write `outputTokens` in one reply for a prompt of `inputTokens` (output cap and tokens/min cap)? */
+export function fitsOutput(provider: string, model: string, inputTokens: number, outputTokens: number): boolean {
+  if (outputTokens > maxOutputTokens(provider, model)) return false;
+  const tpm = tpmLimit(provider, model);
+  return !tpm || inputTokens + outputTokens <= tpm;
 }
 
 /** Read at call time so it can be tuned (or zeroed in tests) without a restart. */
@@ -346,6 +380,7 @@ async function chatCompletionInner(
   const skippedModels: SkippedModel[] = [];
   const failures: Array<{ model: string; err: ProviderError }> = [];
   const tried = new Set<string>();
+  let overloadedInARow = 0;
 
   /** Try each model in order; returns the first success, or undefined if all failed at model level. */
   const tryModels = async (models: string[], callOpts: ChatOptions, discovered: boolean): Promise<ChatResult | undefined> => {
@@ -373,6 +408,16 @@ async function chatCompletionInner(
         }
         failures.push({ model, err });
         skippedModels.push({ model, reason: err.reason, next: models[i + 1], nextDiscovered: discovered && Boolean(models[i + 1]) });
+        // Several 503s in a row: the provider itself is overloaded. With another provider next, stop walking its models.
+        overloadedInARow = err.kind === "overloaded" ? overloadedInARow + 1 : 0;
+        const trip = overloadTrip();
+        if (trip > 0 && overloadedInARow >= trip && callOpts.canPassBaton) {
+          tripCircuit(target, overloadOpenMs(), overloadedInARow);
+          const e = new ProviderError(`${target.provider}: ${overloadedInARow} overloaded replies in a row`, "overloaded", 503, overloadOpenMs(), [], err.detail);
+          e.circuitOpen = `HTTP 503 ${overloadedInARow} times in a row; circuit open for ${Math.round(overloadOpenMs() / 1000)}s, skipping its other models`;
+          e.model = model;
+          throw withHistory(e, skippedModels);
+        }
       }
     }
     return undefined;
@@ -455,7 +500,7 @@ async function requestOnce(
     const needed = estimateTokens(messages.map((m) => m.content).join("\n")) + outputReserve();
     const wait = pacerWait(target, model, needed);
     // Another provider is available (this isn't the last one in the order): pass the baton instead of waiting.
-    if (wait > maxPacingWaitMs() && opts.passOnPacing === true) {
+    if (wait > maxPacingWaitMs() && opts.canPassBaton === true) {
       const e = new ProviderError(`${target.provider} busy: pacing would wait ${(wait / 1000).toFixed(1)}s`, "rate_limit", 429, wait);
       e.pacingWaitMs = wait;
       e.accountLevel = true; // skip the whole provider for this call, no request sent
@@ -512,6 +557,12 @@ function classifyError(target: ProviderTarget, model: string, status: number, ra
     markProviderBusy(target, noCreditSkipMs(), SKIP_REASONS.noCredit); // won't fix itself soon: skip in later runs too
     return new ProviderError(`${target.provider} has no credit: ${detail}`, "billing", status);
   }
+  if (status === 413 || TOO_LARGE_TEXT.test(detail)) {
+    const e = new ProviderError(`${target.provider} request too large: ${detail}`, "client", status === 413 ? 413 : status, undefined, [], said);
+    e.tooLarge = true;
+    e.accountLevel = true; // a smaller model of the same provider won't take it either: pass on at once
+    return e;
+  }
   if (status === 429 && DAILY_LIMIT_TEXT.test(detail)) {
     markProviderBusy(target, dailyLimitSkipMs(), SKIP_REASONS.dailyLimit);
     const e = new ProviderError(`${target.provider} daily limit reached: ${detail}`, "rate_limit", status, retryAfterMs, [], said);
@@ -534,6 +585,8 @@ function classifyError(target: ProviderTarget, model: string, status: number, ra
   if (status >= 500) return new ProviderError(`${target.provider} server error: ${detail}`, "server", status, retryAfterMs, [], said);
   return new ProviderError(`${target.provider} rejected request: ${detail}`, "client", status, undefined, [], said);
 }
+
+const TOO_LARGE_TEXT = /request (entity )?too large|payload too large|context_length_exceeded|maximum context length|prompt is too long|reduce the length of the messages/i;
 
 /** Some OpenAI-compatible servers reject stream_options; retry without it once. */
 const STREAM_OPTIONS_REJECTED = /stream_options|include_usage|extra inputs are not permitted|unrecognized request argument/i;

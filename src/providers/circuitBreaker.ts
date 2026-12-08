@@ -54,7 +54,11 @@ export function circuitState(t: ProviderTarget): CircuitState {
  * Returns `{ ok: false, retryInMs }` while the circuit is open (or a probe is already running).
  */
 export function circuitAllows(t: ProviderTarget): { ok: true; probe: boolean } | { ok: false; retryInMs: number; failures: number } {
-  if (tripThreshold() <= 0) return { ok: true, probe: false };
+  if (tripThreshold() <= 0) {
+    const forced = circuits.get(keyOf(t));
+    if (forced?.state === "OPEN" && now() < forced.openUntil) return { ok: false, retryInMs: forced.openUntil - now(), failures: forced.failures };
+    return { ok: true, probe: false };
+  }
   const c = get(t);
   if (c.state === "CLOSED") return { ok: true, probe: false };
   if (c.state === "OPEN" && now() < c.openUntil) return { ok: false, retryInMs: c.openUntil - now(), failures: c.failures };
@@ -84,6 +88,15 @@ export function recordFailure(t: ProviderTarget): CircuitState {
   }
   c.probeInFlight = false;
   return c.state;
+}
+
+/** Open the circuit right away for `ms` (e.g. after 2 overloaded replies in a row). */
+export function tripCircuit(t: ProviderTarget, ms: number, failures = 2): void {
+  const c = get(t);
+  c.state = "OPEN";
+  c.failures = Math.max(c.failures, failures);
+  c.openUntil = now() + ms;
+  c.probeInFlight = false;
 }
 
 /** The call ended without a verdict (Stop pressed, or a non-counted error): free the probe slot. */

@@ -76,22 +76,16 @@ test("bug 1: gate fuzzy matching follows the edit-distance rules and never touch
   for (const p of ["clean the code", "stop the timer app", "make a hello page", "status page in React"]) assert.equal(gate(p), null, p);
 });
 
-test("bug 1: a 1-2 word message with no action verb gets a clarifying reply instead of a planned project (0 tokens)", async () => {
+test("bug 1: a short typo of a gate word gets a local 'Did you mean' reply (0 tokens)", async () => {
   installFetch(() => {
     throw new Error("no provider call expected");
   });
   const app = server();
-  const blue = await post(app, { userPrompt: "blue" });
-  assert.equal(blue.status, "gated");
-  assert.equal(blue.kind, "clarify");
-  assert.match(blue.response, /Tell me what to build/);
   const typo = await post(app, { userPrompt: "staus check" });
+  assert.equal(typo.status, "gated");
   assert.equal(typo.kind, "clarify");
   assert.match(typo.response, /Did you mean `status`\?/);
   assert.equal(calls.length, 0);
-  // Short but clear requests still go to the planner.
-  installFetch(({ body }) => (isPlanner(body) ? reply('{"answer":"ok"}') : reply("x")));
-  for (const p of ["todo app", "snake game", "recursion?"]) assert.notEqual((await post(app, { userPrompt: p })).status, "gated", p);
 });
 
 // ---------- Bug 2: general follow-up questions don't send the project to the planner ----------
@@ -162,14 +156,14 @@ test("bug 3: a clearly different new project inside a chat asks instead of editi
   const first = await statosProject(app);
   installFetch(({ body }) => {
     if (isPlanner(body)) {
-      assert.match(body.messages[0].content, /clearly DIFFERENT new project/);
-      return reply('{"newProject": true}');
+      assert.match(body.messages[0].content, /NEW_PROJECT/);
+      return reply('{"intent": "NEW_PROJECT"}');
     }
     throw new Error("no build step expected");
   });
   const out = await post(app, { userPrompt: "ek simple todo app bana do", continueFrom: first.historyId });
   assert.equal(out.status, "answered");
-  assert.match(out.answer, /Start a new project, or add this to the current one\?/);
+  assert.match(out.answer, /Start a new project, or add this to "StatOS, a statistics dashboard"\?/);
   assert.deepEqual(out.artifacts, {});
 });
 

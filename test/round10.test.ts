@@ -29,7 +29,7 @@ test("when every Groq model is briefly rate limited, Baton waits it out instead 
   const saved = [process.env.BATON_PLANNER_ORDER, process.env.BATON_RELAY_ORDER];
   process.env.BATON_PLANNER_ORDER = process.env.BATON_RELAY_ORDER = "groq,google,openrouter";
   try {
-    const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "page", keys: { groqApiKey: "g", geminiApiKey: "m", openrouterApiKey: "r" } } })).json();
+    const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a page", keys: { groqApiKey: "g", geminiApiKey: "m", openrouterApiKey: "r" } } })).json();
     assert.equal(out.status, "success");
     assert.equal(out.artifacts["index.html"], "<h1>ok</h1>\n", "built by Groq after the short wait");
     assert.ok(out.executionLogs.some((l: any) => /waiting 0\.\ds for groq's rate limit to reset, then retrying$/.test(l.message)));
@@ -46,7 +46,7 @@ test("OpenRouter's 'unavailable for free, use the paid slug' 404 never makes Bat
     return new Response(JSON.stringify({ error: { message: `This model is unavailable for free. The paid version is available now - use this slug instead: ${String(model).replace(":free", "")}`, code: 404 } }), { status: 404 });
   });
   const app = buildServer({ history: new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-r10b-"))), store: new InMemoryWorkspaceStore() });
-  await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "page", keys: { openrouterApiKey: "r" } } });
+  await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a page", keys: { openrouterApiKey: "r" } } });
   const models = calls.filter((c) => c.url.endsWith("/chat/completions")).map((c) => c.model);
   assert.deepEqual([...new Set(models)], ["openrouter/free"], "only the free router was tried; paid slugs never");
 });

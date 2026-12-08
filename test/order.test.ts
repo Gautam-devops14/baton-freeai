@@ -27,7 +27,7 @@ test("the UI's order decides which AI is called first, and switched-off provider
   const app = server();
   const out = (await app.inject({
     method: "POST", url: "/api/orchestrate",
-    payload: { userPrompt: "page", keys: ALL, providerOrder: ["groq", "openrouter"] }, // NVIDIA, Gemini, OpenAI switched off
+    payload: { userPrompt: "build a page", keys: ALL, providerOrder: ["groq", "openrouter"] }, // NVIDIA, Gemini, OpenAI switched off
   })).json();
   assert.equal(out.status, "success");
   assert.ok(calls.every((c) => host(c.url).includes("groq")), "only Groq was needed");
@@ -42,7 +42,7 @@ test("order is followed on failover too", async () => {
     return isPlanner(body) ? reply('{"tasks":[{"title":"Page","targetArtifact":"index.html"}]}') : reply("ok");
   });
   const out = (await server().inject({
-    method: "POST", url: "/api/orchestrate", payload: { userPrompt: "page", keys: ALL, providerOrder: ["groq", "openrouter", "google"] },
+    method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a page", keys: ALL, providerOrder: ["groq", "openrouter", "google"] },
   })).json();
   assert.equal(out.executionLogs.find((l: any) => l.event === "plan").provider, "openrouter", "second in the chosen order");
   assert.ok(!calls.some((c) => host(c.url).includes("nvidia") || host(c.url).includes("openai.com")));
@@ -51,7 +51,7 @@ test("order is followed on failover too", async () => {
 test("without an order, the server default applies (and records it)", async () => {
   installFetch(({ body }) => (isPlanner(body) ? reply('{"tasks":[{"title":"Page","targetArtifact":"index.html"}]}') : reply("ok")));
   const app = server();
-  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "page", keys: { groqApiKey: "g", geminiApiKey: "m" } } })).json();
+  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a page", keys: { groqApiKey: "g", geminiApiKey: "m" } } })).json();
   const rec = (await app.inject({ method: "GET", url: `/api/history/${out.historyId}` })).json();
   assert.deepEqual(rec.providerOrder, ["groq", "google"]); // test env relay order: groq,google,...
 });
@@ -59,10 +59,10 @@ test("without an order, the server default applies (and records it)", async () =
 test("every keyed provider switched off -> clear 400; unknown provider names -> 400", async () => {
   installFetch(() => reply("x"));
   const app = server();
-  const off = await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "page", keys: { groqApiKey: "g" }, providerOrder: ["nvidia"] } });
+  const off = await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a page", keys: { groqApiKey: "g" }, providerOrder: ["nvidia"] } });
   assert.equal(off.statusCode, 400);
   assert.match(off.json().message, /switched off in the provider order/);
-  const bad = await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "page", keys: { groqApiKey: "g" }, providerOrder: ["mystery-ai"] } });
+  const bad = await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a page", keys: { groqApiKey: "g" }, providerOrder: ["mystery-ai"] } });
   assert.equal(bad.statusCode, 400);
   assert.equal(calls.length, 0);
 });

@@ -38,7 +38,7 @@ test("everyone briefly 429/503 on a file -> cool down, retry the whole order, an
   });
   const rand = Math.random;
   Math.random = () => 0.9; // pin the jitter: a 90ms wait outlasts the 60ms blip
-  const out = await run({ userPrompt: "page", keys: KEYS }, ENV).finally(() => (Math.random = rand));
+  const out = await run({ userPrompt: "build a page", keys: KEYS }, ENV).finally(() => (Math.random = rand));
   assert.equal(out.status, "success");
   const msgs = out.executionLogs.map((l: any) => l.message);
   assert.ok(msgs.some((m: string) => /^all providers are busy or rate limited; backing off \d+\.\ds \(random, round 1\/2\), then retrying Groq → Google AI Studio → OpenRouter$/.test(m)), msgs.join("\n"));
@@ -47,7 +47,7 @@ test("everyone briefly 429/503 on a file -> cool down, retry the whole order, an
 
 test("still failing after every cool-down -> the file fails, after both rounds", async () => {
   installFetch(({ url, body }) => (url.endsWith("/models") ? new Response('{"data":[]}') : isPlanner(body) ? reply('{"tasks":[{"title":"Page","targetArtifact":"index.html"}]}') : r429()));
-  const out = await run({ userPrompt: "page", keys: KEYS }, ENV);
+  const out = await run({ userPrompt: "build a page", keys: KEYS }, ENV);
   assert.equal(out.status, "failed");
   assert.equal(out.executionLogs.filter((l: any) => /backing off/.test(l.message)).length, 2);
 });
@@ -59,7 +59,7 @@ test("permanent problems (key rejected, no credit) don't trigger a cool-down: wa
       : new Response('{"error":{"code":"insufficient_quota","message":"check your plan and billing details"}}', { status: 429 });
   });
   const t0 = Date.now();
-  const out = await run({ userPrompt: "page", keys: { groqApiKey: "g", openaiApiKey: "o" } }, { ...ENV, BATON_PLANNER_ORDER: "groq,openai", BATON_RELAY_ORDER: "groq,openai" });
+  const out = await run({ userPrompt: "build a page", keys: { groqApiKey: "g", openaiApiKey: "o" } }, { ...ENV, BATON_PLANNER_ORDER: "groq,openai", BATON_RELAY_ORDER: "groq,openai" });
   assert.notEqual(out.status, "success");
   assert.ok(!(out.executionLogs ?? []).some((l: any) => /backing off/.test(l.message)));
   assert.ok(Date.now() - t0 < 1000);
@@ -75,7 +75,7 @@ test("planning also cools down and retries when every planner is briefly unavail
   });
   const rand = Math.random;
   Math.random = () => 0.9; // full jitter is random: pin it so the wait (90ms) outlasts the 60ms blip
-  const out = await run({ userPrompt: "page", keys: KEYS }, ENV).finally(() => (Math.random = rand));
+  const out = await run({ userPrompt: "build a page", keys: KEYS }, ENV).finally(() => (Math.random = rand));
   assert.equal(out.status, "success");
   assert.ok(out.executionLogs.some((l: any) => l.step === 0 && /^all planners are busy or rate limited; backing off \d+\.\ds/.test(l.message)));
   assert.ok(calls.length > 3);

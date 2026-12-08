@@ -163,24 +163,25 @@ function gateText(text: string, ctx: GateContext): GatedResponse | null {
 // Short messages that don't say what to build ("statos", "blue", "hmm ok"): ask instead of planning a project.
 const ACTION_VERB =
   /\b(build|make|create|write|fix|add|change|bana|banao|banado|bnao|generate|design|develop|code|implement|update|remove|delete|refactor|convert|explain|show|draw|animate|render|translate|summari[sz]e|analy[sz]e|plot|deploy|test|debug|optimi[sz]e|improve|rename|list|compare|calculate|find|give|tell|teach|describe|define|need|want)\b/;
-const PROJECT_NOUN =
-  /\b(app|apps|website|site|page|webpage|landing|game|api|server|backend|frontend|script|bot|dashboard|calculator|todo|portfolio|form|clone|cli|tool|extension|component|library|program|function|class|database|schema|query|sql|chart|graph|animation|simulation|resume|cv|blog|store|shop|quiz|timer|clock|chat|readme|docs|report|essay|email|letter|story|poem|plan)\b/;
 
-/**
- * A clarifying reply for a 1-2 word message with no action verb and no project noun, or undefined when the message
- * looks like a real request. Questions ("?"), code and anything longer go to the planner as usual.
- */
-export function clarify(prompt: string): string | undefined {
-  if (/[?{}();=<>]/.test(prompt)) return undefined;
+/** A 1-2 word message with no action verb ("dashboard", "statos", "blue"): it doesn't say what to build. Questions and code don't count. */
+export function isShortUnclear(prompt: string): boolean {
+  if (/[?{}();=<>]/.test(prompt)) return false;
   const text = casual(normalize(prompt));
   const words = text.split(" ").filter(Boolean);
-  if (!words.length || words.length > 2) return undefined;
-  if (ACTION_VERB.test(text) || PROJECT_NOUN.test(text)) return undefined;
-  const guess = words.map((w) => nearestGateWord(w)).find((w): w is string => Boolean(w));
-  return guess
-    ? `Did you mean \`${guess}\`? Or tell me what you'd like me to build.`
-    : `I'm not sure what you'd like me to do with "${prompt.trim().slice(0, 40)}". Tell me what to build (e.g. "a todo app in one HTML file") or ask a question.`;
+  return words.length > 0 && words.length <= 2 && !ACTION_VERB.test(text);
 }
+
+/** Local (0-token) reply for a short unclear message that looks like a typo of a gate word, e.g. "statos" -> status. */
+export function clarify(prompt: string): string | undefined {
+  if (!isShortUnclear(prompt)) return undefined;
+  const words = casual(normalize(prompt)).split(" ");
+  const guess = words.map((w) => nearestGateWord(w)).find((w): w is string => Boolean(w));
+  return guess ? `Did you mean \`${guess}\`? Or tell me what you'd like me to build.` : undefined;
+}
+
+/** Fallback when the clarifying call can't be made. */
+export const GENERIC_CLARIFY = "What would you like me to build? A sentence is enough, e.g. \"a sales dashboard with monthly charts\".";
 
 // A greeting in front of a real request ("Hi Baton, can you build...", "Hey, write a...").
 // The greeting is dropped before planning so no tokens are spent on it.

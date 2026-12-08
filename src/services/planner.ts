@@ -3,6 +3,8 @@
 // even if a later generation call fails or runs out of tokens.
 
 import { chatCompletion, isCancelled, isTransient, ProviderError, stepDeadlineMs } from "../providers/client.js";
+import { GENERIC_CLARIFY } from "./gate.js";
+import { selectRelevantFiles } from "./relevance.js";
 import type { BatonTask, BatonWorkspace, ChatMessage, ProviderTarget } from "../types.js";
 import { safeArtifactPath } from "./paths.js";
 import { backoffRounds, countdownSleep, fullJitterDelay } from "./retry.js";
@@ -74,9 +76,39 @@ export const HARNESS_CONTRACT = [
     "the archetype's harness files so the project is immediately runnable. Harness files count toward the plan; never skip them to save files.",
 ].join("\n");
 
-export const NEW_PROJECT_QUESTION =
-  "That sounds like a new, separate project. Start a new project, or add this to the current one? " +
-  "Click **New chat** to start it fresh, or reply \"add it to this project\" to build it here.";
+/** Short name of the current project, from its decisions or its first request ("StatOS", "the student marks app"). */
+export function projectName(ws: Pick<BatonWorkspace, "metadata" | "conversation" | "userPrompt">): string {
+  const named = ["projectName", "name", "title", "appName"].map((k) => ws.metadata?.[k]).find((v) => typeof v === "string" && v.trim());
+  if (named) return String(named).trim().slice(0, 40);
+  const first = (ws.conversation?.[0] ?? "").split("\n")[0];
+  const cleaned = first
+    .replace(/^(please\s+)?(can you\s+)?(build|create|make|write|generate|design|develop|code)\s+(me\s+)?(an?\s+|the\s+)?/i, "")
+    .replace(/[.!?]+$/, "")
+    .trim();
+  if (!cleaned) return "the current project";
+  return `"${cleaned.length > 40 ? `${cleaned.slice(0, 37).replace(/\s+\S*$/, "")}...` : cleaned}"`;
+}
+const projectLabel = (ws: BatonWorkspace) => (ws.conversation?.length ? ` (${projectName(ws)})` : "");
+
+export function newProjectQuestion(ws: Pick<BatonWorkspace, "metadata" | "conversation" | "userPrompt">): string {
+  return (
+    `That sounds like a new, separate project. Start a new project, or add this to ${projectName(ws)}? ` +
+    "Click **New chat** to start it fresh, or reply \"add it to this project\" to build it here."
+  );
+}
+
+/** Decisions that describe the project itself; anything else (e.g. "calculatorIntegration") belonged to one request. */
+export const CORE_DECISIONS = ["archetype", "primaryLanguage", "framework", "styling", "projectName", "name", "title", "tone", "audience", "methodology"];
+export const coreDecisions = (m: BatonWorkspace["metadata"] = {}) =>
+  Object.fromEntries(Object.entries(m).filter(([k]) => CORE_DECISIONS.includes(k)));
+
+/** A follow-up plan that only adds files, including a new page, and never touches the project: a separate product. */
+function looksLikeNewProduct(ws: BatonWorkspace, tasks: BatonTask[]): boolean {
+  const existing = Object.keys(ws.artifacts);
+  if (!existing.length || !tasks.length) return false;
+  if (tasks.some((t) => existing.includes(t.targetArtifact) || (t.uses ?? []).some((u) => existing.includes(u)))) return false;
+  return tasks.some((t) => /\.html?$/i.test(t.targetArtifact));
+}
 
 /** Names a pasted snippet declares (or, failing that, uses). */
 export function snippetNames(code: string): string[] {
@@ -119,8 +151,9 @@ export function buildPlannerMessages(ws: BatonWorkspace): ChatMessage[] {
         '- Pasted code: if the user pastes a snippet whose function/identifier names do not appear in the project, it is ' +
           'STANDALONE. Reply {"answer": "..."} with the corrected code in a fenced block and a short explanation. Never ' +
           'merge it into the project files.',
-        '- A follow-up that asks for a clearly DIFFERENT new project (e.g. a todo app inside a statistics dashboard chat) ' +
-          'must not edit the existing files: reply ONLY {"newProject": true}.',
+        '- FOLLOW-UPS: first classify the request as "intent": "EDIT_CURRENT" (change or extend THIS project), "NEW_PROJECT" ' +
+          '(a different product, e.g. a calculator or a todo app inside a statistics dashboard chat; it must not touch the ' +
+          'existing files) or "QUESTION". Reply {"intent": "NEW_PROJECT"} alone for a new project.',
         "- Only if the user asks you to create, build, write, fix or change something, plan files as described below.",
         "When planning, use the FEWEST files that do the job well, but EVERY file the product needs to actually work " +
           "(a simple page can be a single index.html with inline CSS and JS; a full app with a backend also needs its frontend pages). " +
@@ -138,6 +171,8 @@ export function buildPlannerMessages(ws: BatonWorkspace): ChatMessage[] {
           "Never plan binary files such as .png, .jpg, .gif, .ico, .pdf, .zip or fonts: a text model cannot produce them. " +
           "Draw logos, icons and illustrations as SVG (a .svg file or inline <svg> in HTML).",
         "Order tasks so that dependencies come before the artifacts that consume them.",
+        "Keep files small enough to write in one reply: split a JavaScript file that would exceed ~400 lines into ES modules " +
+          "(e.g. state.js, ui.js, charts.js) instead of one huge script.js.",
         "Respond with ONLY a JSON object, no prose: either {\"answer\": \"...\"} or",
         '{"decisions": {"<key>": "<string value>", ...}, "tasks": [{"title": "<what to build>", "targetArtifact": "<relative path>", "uses": ["<earlier path>"]}]}',
       ].join("\n"),
@@ -186,8 +221,10 @@ function plannerUserMessage(ws: BatonWorkspace): string {
   const { included } = existingFilesForPlanner(ws);
   return [
     `Task type: ${ws.taskType}`,
-    "This is a FOLLOW-UP to an existing project. If the new request asks for changes, change the existing files to satisfy it. " +
-      'If it is only a question, answer it with {"answer": "..."} and plan no files (use {"needFiles": [...]} if you must read a file first).',
+    `This is a FOLLOW-UP to an existing project${projectLabel(ws)}. Classify the new request first and include "intent":\n` +
+      '- EDIT_CURRENT: change or extend this project -> {"intent": "EDIT_CURRENT", "decisions": {...}, "tasks": [...]}\n' +
+      '- NEW_PROJECT: a different, unrelated product -> {"intent": "NEW_PROJECT"} (plan nothing, touch no files)\n' +
+      '- QUESTION: -> {"intent": "QUESTION", "answer": "..."}, or {"intent": "QUESTION", "needFiles": ["<path>"]} if you must read a file first.',
     `## Earlier requests (oldest first)\n${(ws.conversation ?? []).map((p, i) => `${i + 1}. ${p.slice(0, 200)}`).join("\n")}`,
     `## New request\n${ws.userPrompt}`,
     `## Existing project files (outlines only; full text goes to the build step)\n${files
@@ -203,8 +240,48 @@ function plannerUserMessage(ws: BatonWorkspace): string {
   ].join("\n\n");
 }
 
+/**
+ * A 1-2 word message ("dashboard"): ask ONE short clarifying question with a tiny, cheap call (no planning, no files).
+ * Falls back to a fixed question when no provider answers.
+ */
+export async function askClarifyingQuestion(ws: BatonWorkspace, targets: ProviderTarget[]): Promise<void> {
+  const files = Object.keys(ws.artifacts);
+  const messages: ChatMessage[] = [
+    {
+      role: "system",
+      content:
+        "The user sent a very short message to Baton, an app builder. Do not build or plan anything. Reply with ONE short " +
+        'clarifying question (at most 20 words) offering 2-3 concrete examples, as JSON {"answer": "<question>"}. ' +
+        'Example: "dashboard" -> {"answer": "A dashboard for what? e.g. sales, students, fitness"}.' +
+        (files.length ? " They already have a project; if the message seems unrelated to it, ask whether to start a new project or add it to theirs." : ""),
+    },
+    {
+      role: "user",
+      content: `Message: ${JSON.stringify(ws.userPrompt.slice(0, 80))}` + (files.length ? `\nCurrent project: ${projectName(ws)} (files: ${files.slice(0, 6).join(", ")})` : ""),
+    },
+  ];
+  for (const [i, target] of splitBusy(targets).ready.entries()) {
+    try {
+      const r = await chatCompletion(target, messages, { jsonMode: true, temperature: 0.3, maxTokens: 120, canPassBaton: i < targets.length - 1, ...traceFor(ws, 0) });
+      let text = r.content.trim();
+      try {
+        text = parsePlan(text).answer ?? text;
+      } catch {
+        /* plain text */
+      }
+      ws.answer = text.slice(0, 300);
+      log(ws, 0, "plan", { ...target, model: r.model }, "Short message: asked one clarifying question (no planning, no files)", r.usage);
+      return;
+    } catch (err) {
+      if (isCancelled(err)) throw err;
+    }
+  }
+  ws.answer = files.length ? newProjectQuestion(ws) : GENERIC_CLARIFY;
+  log(ws, 0, "plan", { provider: "baton", model: "gate" }, "Short message: no provider answered, asked a fixed clarifying question");
+}
+
 /** Second, answer-only call: the question plus the full text of the files the planner asked for. */
-export function buildFileAnswerMessages(ws: BatonWorkspace, paths: string[]): ChatMessage[] {
+export function buildFileAnswerMessages(ws: BatonWorkspace, paths: string[], outlines: string[] = []): ChatMessage[] {
   return [
     {
       role: "system",
@@ -214,7 +291,9 @@ export function buildFileAnswerMessages(ws: BatonWorkspace, paths: string[]): Ch
     },
     {
       role: "user",
-      content: `## Question\n${ws.userPrompt}\n\n${paths.map((p) => `=== ${p} ===\n${ws.artifacts[p]}`).join("\n")}`,
+      content:
+        `## Question\n${ws.userPrompt}\n\n${paths.map((p) => `=== ${p} ===\n${ws.artifacts[p]}`).join("\n")}` +
+        (outlines.length ? `\n\n## Other project files (outlines only)\n${outlines.map((p) => `=== ${p} ===\n${outlineFile(p, ws.artifacts[p], 400)}`).join("\n")}` : ""),
     },
   ];
 }
@@ -241,6 +320,8 @@ export interface ParsedPlan {
   needFiles?: string[];
   /** The follow-up asks for a different project: don't touch the current one. */
   newProject?: boolean;
+  /** Follow-up classification from the planner, when it gave one. */
+  intent?: "EDIT_CURRENT" | "NEW_PROJECT" | "QUESTION";
   /** Files the planner listed beyond the safety guard (not built). */
   dropped?: string[];
 }
@@ -262,7 +343,8 @@ export function parsePlan(text: string): ParsedPlan {
   // A question gets an answer, not a build.
   const answer = typeof data.answer === "string" ? data.answer.trim() : "";
   if (answer && !(rawTasks && rawTasks.length)) return { metadata: {}, tasks: [], answer };
-  if (data.newProject === true && !(rawTasks && rawTasks.length)) return { metadata: {}, tasks: [], newProject: true };
+  const intent = typeof data.intent === "string" ? data.intent.toUpperCase().replace(/[^A-Z]+/g, "_") : undefined;
+  if ((data.newProject === true || intent === "NEW_PROJECT") && !(answer && !rawTasks)) return { metadata: {}, tasks: [], newProject: true, intent: "NEW_PROJECT" };
   const need = data.needFiles ?? data.need_files;
   if (Array.isArray(need) && !(rawTasks && rawTasks.length)) {
     return { metadata: {}, tasks: [], needFiles: need.filter((p): p is string => typeof p === "string") };
@@ -272,6 +354,7 @@ export function parsePlan(text: string): ParsedPlan {
   const tasks: BatonTask[] = [];
   const dropped: string[] = [];
   const limit = maxTasks();
+  const declared = intent === "EDIT_CURRENT" || intent === "QUESTION" ? intent : undefined;
   for (const raw of rawTasks) {
     if (!raw || typeof raw !== "object") continue;
     const t = raw as Record<string, unknown>;
@@ -296,7 +379,7 @@ export function parsePlan(text: string): ParsedPlan {
   if (tasks.length < MIN_ACCEPTED_TASKS) {
     throw new Error("planner produced no usable tasks (each needs a file path)");
   }
-  return { metadata, tasks, ...(dropped.length ? { dropped } : {}) };
+  return { ...(declared ? { intent: declared } : {}),  metadata, tasks, ...(dropped.length ? { dropped } : {}) };
 }
 
 const ext = (p: string) => (/\.([a-z0-9]+)$/i.exec(p)?.[1] ?? "").toLowerCase();
@@ -473,22 +556,23 @@ export async function planWorkspace(ws: BatonWorkspace, allTargets: ProviderTarg
           jsonMode: true,
           temperature: 0.1,
           retryOverloaded: i === list.length - 1, // nobody left to hand off to: worth a short wait
-          passOnPacing: i < list.length - 1, // a long tokens/min wait: hand off to the next planner instead
+          canPassBaton: i < list.length - 1, // a long tokens/min wait: hand off to the next planner instead
           ...traceFor(ws, 0),
           deadlineAt,
         });
         logModelSwaps(ws, 0, target.provider, result.skippedModels);
         const plan = parsePlan(result.content);
         attachBreakdown(ws, 0, result.model, { understanding: result.usage.totalTokens });
-        if (plan.newProject) {
-          ws.answer = NEW_PROJECT_QUESTION;
+        if (plan.newProject || (Object.keys(ws.artifacts).length && !plan.intent && !plan.answer && !plan.needFiles && looksLikeNewProduct(ws, plan.tasks))) {
+          ws.answer = newProjectQuestion(ws);
           log(ws, 0, "plan", { ...target, model: result.model }, "Asked for a different project: left the current project unchanged", result.usage);
           return true;
         }
         if (plan.needFiles) {
-          const paths = plan.needFiles.filter((p) => ws.artifacts[p] !== undefined).slice(0, 3);
-          log(ws, 0, "plan", { ...target, model: result.model }, `Question about ${paths.join(", ") || "the project"}: reading ${paths.length ? "those files" : "nothing"} to answer`, result.usage);
-          const second = await chatCompletion({ ...target, model: result.model, fallbackModels: [] }, buildFileAnswerMessages(ws, paths), {
+          const pick = selectRelevantFiles(ws.userPrompt, ws.artifacts, plan.needFiles.filter((p) => ws.artifacts[p] !== undefined));
+          log(ws, 0, "plan", { ...target, model: result.model },
+            `Question about the project: sending ${pick.full.join(", ") || "no file"} in full${pick.outline.length ? `, outlines of ${pick.outline.join(", ")}` : ""}`, result.usage);
+          const second = await chatCompletion({ ...target, model: result.model, fallbackModels: [] }, buildFileAnswerMessages(ws, pick.full, pick.outline), {
             jsonMode: true,
             temperature: 0.2,
             ...traceFor(ws, 0),

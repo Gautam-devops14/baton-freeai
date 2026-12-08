@@ -17,6 +17,8 @@ process.env.BATON_TPM_LIMITS ??= "none=0";
 // Backoff rounds (full jitter, 15s base) and the circuit breaker have their own tests.
 process.env.BATON_BACKOFF_ROUNDS ??= "0";
 process.env.BATON_CIRCUIT_FAILS ??= "0";
+// Skipping a provider after 2 overloaded replies in a row has its own tests.
+process.env.BATON_OVERLOAD_TRIP ??= "0";
 
 // Fake OpenAI-compatible provider backend for tests.
 export type Handler = (req: { url: string; model: string; body: any; signal?: AbortSignal }) => Promise<Response> | Response;

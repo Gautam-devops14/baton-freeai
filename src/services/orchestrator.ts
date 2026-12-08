@@ -14,12 +14,13 @@ import type {
   ProviderTarget,
   TaskType,
 } from "../types.js";
-import { clarify, gate, stripGreeting } from "./gate.js";
+import { clarify, gate, isShortUnclear, stripGreeting } from "./gate.js";
 import { isCancelled } from "../providers/client.js";
 import { originsFromLogs } from "./context.js";
 import { CLIENT_RUN_ID_RE, progressEmitter } from "./progress.js";
 import { log, sumBreakdown, sumUsage } from "./logging.js";
-import { isStandaloneSnippet, planWorkspace } from "./planner.js";
+import { askClarifyingQuestion, coreDecisions, isStandaloneSnippet, planWorkspace } from "./planner.js";
+import { linkedToProject } from "./relevance.js";
 import { runRelay } from "./relay.js";
 import type { HistoryRecord, HistoryStore } from "./history.js";
 import type { WorkspaceStore } from "./storage.js";
@@ -218,7 +219,9 @@ export async function orchestrate(
     // Models get the request without a leading greeting; a resume keeps the original request.
     userPrompt: resuming ? (parent!.goal ?? parent!.userPrompt) : stripGreeting(req.userPrompt.trim()),
     taskType: parent && (!req.taskType || resuming) ? parent.taskType : taskType,
-    metadata: { ...(parent?.plan?.metadata ?? {}) },
+    // A resume keeps every decision; a follow-up keeps only what describes the project (archetype, language...),
+    // never one-off decisions from an earlier, unrelated request.
+    metadata: resuming ? { ...(parent!.plan?.metadata ?? {}) } : coreDecisions(parent?.plan?.metadata),
     tasks: resuming
       ? parent!.plan!.tasks.map((t) => (t.status === "completed" ? { ...t } : { ...t, status: "pending" as const, assignedProvider: undefined, assignedModel: undefined }))
       : [],
@@ -275,6 +278,9 @@ export async function orchestrate(
       log(ws, 0, "plan", { provider: "baton", model: "resume" },
         `Resuming from step ${left[0].id}: reusing the earlier plan, ${ws.tasks.length - left.length}/${ws.tasks.length} files already built (no planning call)`);
       ws.emit?.({ type: "plan", tasks: ws.tasks.map((t) => ({ id: t.id, targetArtifact: t.targetArtifact, title: t.title })) });
+    } else if (isShortUnclear(ws.userPrompt) && (!parent || !linkedToProject(ws.userPrompt, ws.artifacts))) {
+      // "dashboard", "calculater": one cheap call for a single clarifying question; no planning, no files.
+      await askClarifyingQuestion(ws, targets.planner);
     } else {
       await planWorkspace(ws, targets.planner);
     }
