@@ -194,6 +194,12 @@ export interface ProviderKeys {
   openaiApiKey?: string;
   nvidiaApiKey?: string;
   openrouterApiKey?: string;
+  cerebrasApiKey?: string;
+  mistralApiKey?: string;
+  /** "ACCOUNT_ID:API_TOKEN" */
+  cloudflareApiKey?: string;
+  /** "BASE_URL [API_KEY] [MODEL]" for any OpenAI-compatible endpoint. */
+  customApiKey?: string;
 }
 
 /** Live progress events streamed to the browser while a run is in flight. */
@@ -288,6 +294,8 @@ export interface ProviderTarget {
   modelHints?: Array<string | RegExp>;
   /** Discovery may only pick model IDs matching this (e.g. OpenRouter ":free" models). */
   modelFilter?: RegExp;
+  /** max_tokens sent when the caller sets none (Cloudflare replies with only 256 tokens by default). */
+  defaultMaxTokens?: number;
   /** Extra non-secret request headers. */
   extraHeaders?: Record<string, string>;
   /** Filled in at runtime: model discovery already ran for this target in the current request. */

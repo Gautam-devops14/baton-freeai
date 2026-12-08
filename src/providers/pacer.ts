@@ -26,9 +26,14 @@ function key(t: ProviderTarget, model: string) {
   return `${t.provider}|${t.baseUrl}|${createHash("sha256").update(t.apiKey).digest("hex").slice(0, 12)}|${model}`;
 }
 
+const FREE_TIER_TPM = "groq=8000,cerebras=60000,mistral=500000";
+
 /** Tokens-per-minute cap for this provider/model, if configured. */
 export function tpmLimit(provider: string, model: string): number | undefined {
-  const raw = process.env.BATON_TPM_LIMITS ?? "groq=8000";
+  // Free-tier caps built in (Groq 8k, Cerebras 60k, Mistral Experiment 500k tokens/min); BATON_TPM_LIMITS entries
+  // override them one by one, and "none=0" in it turns every built-in cap off.
+  const env = process.env.BATON_TPM_LIMITS ?? "";
+  const raw = /(^|,)\s*none\s*=/.test(env) ? env : `${FREE_TIER_TPM},${env}`;
   let general: number | undefined;
   for (const part of raw.split(",").map((s) => s.trim()).filter(Boolean)) {
     const [name, value] = part.split("=");

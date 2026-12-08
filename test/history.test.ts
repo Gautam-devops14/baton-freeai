@@ -80,7 +80,7 @@ test("every prompt is recorded: gated, missing keys, and planning failures (with
   assert.match(body.message, /openai: HTTP 429 account has no credit/);
   assert.match(body.message, /Gemini answered, but its plan wasn't usable/);
   assert.match(body.message, /OpenAI account has no credit; add a payment method/);
-  assert.match(body.message, /Tip: adding a Groq, NVIDIA NIM or OpenRouter key/);
+  assert.match(body.message, /Tip: adding a Groq, NVIDIA NIM, Cerebras, Mistral or OpenRouter key/);
 
   const runs = (await app.inject({ method: "GET", url: "/api/history" })).json().runs;
   // (Runs saved within the same millisecond have no defined order, so compare as a set.)

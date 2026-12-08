@@ -7,6 +7,7 @@ import { groqTarget } from "../providers/groq.js";
 import { nvidiaTarget } from "../providers/nvidia.js";
 import { openaiTarget } from "../providers/openai.js";
 import { openrouterTarget } from "../providers/openrouter.js";
+import { cerebrasTarget, cloudflareTarget, customTarget, mistralTarget } from "../providers/extra.js";
 import type {
   BatonWorkspace,
   GatedResponse,
@@ -27,7 +28,7 @@ import type { HistoryRecord, HistoryStore } from "./history.js";
 import type { WorkspaceStore } from "./storage.js";
 
 /** Provider names as the user sees them. */
-const PROVIDER_LABELS: Record<string, string> = { groq: "Groq", google: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI" };
+const PROVIDER_LABELS: Record<string, string> = { groq: "Groq", google: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI", cerebras: "Cerebras", mistral: "Mistral", cloudflare: "Cloudflare", custom: "Custom" };
 
 /** continueFrom names a run that doesn't exist or has no files to build on. */
 export class FollowUpError extends Error {
@@ -39,7 +40,7 @@ export class FollowUpError extends Error {
 
 export class MissingKeysError extends Error {
   constructor(message?: string) {
-    super(message ?? "Provide at least one API key: keys.groqApiKey, keys.geminiApiKey, keys.nvidiaApiKey, keys.openrouterApiKey or keys.openaiApiKey (BYOK).");
+    super(message ?? "Provide at least one API key: keys.groqApiKey, keys.geminiApiKey, keys.nvidiaApiKey, keys.openrouterApiKey, keys.cerebrasApiKey, keys.mistralApiKey, keys.cloudflareApiKey, keys.customApiKey or keys.openaiApiKey (BYOK).");
     this.name = "MissingKeysError";
   }
 }
@@ -67,7 +68,11 @@ export function buildTargets(
   const openrouter = keys.openrouterApiKey ? openrouterTarget(keys.openrouterApiKey, taskType) : undefined;
   // NVIDIA plans with Ultra (quality) but builds code files with Lightning first (no 12s stalls).
   const nvidiaPlan = keys.nvidiaApiKey ? nvidiaTarget(keys.nvidiaApiKey, taskType, "plan") : undefined;
-  const byName: Record<string, ProviderTarget | undefined> = { nvidia, groq, google: gemini, openrouter, openai };
+  const cerebras = keys.cerebrasApiKey ? cerebrasTarget(keys.cerebrasApiKey, taskType) : undefined;
+  const mistral = keys.mistralApiKey ? mistralTarget(keys.mistralApiKey, taskType) : undefined;
+  const cloudflare = keys.cloudflareApiKey ? cloudflareTarget(keys.cloudflareApiKey, taskType) : undefined;
+  const custom = keys.customApiKey ? customTarget(keys.customApiKey) : undefined;
+  const byName: Record<string, ProviderTarget | undefined> = { nvidia, groq, google: gemini, cerebras, mistral, cloudflare, openrouter, custom, openai };
   const ordered = (order: string[], role: "plan" | "build") =>
     order.map((name) => (name === "nvidia" && role === "plan" ? nvidiaPlan : byName[name])).filter((x): x is ProviderTarget => Boolean(x));
   if (order) {
@@ -82,9 +87,12 @@ export function normalizeOrder(order: string[]): string[] {
   return [...new Set(order.map((s) => String(s).trim().toLowerCase().replace(/^gemini$/, "google")).filter((s) => KNOWN_PROVIDERS.includes(s)))];
 }
 
-const KNOWN_PROVIDERS = ["nvidia", "groq", "google", "openrouter", "openai"];
-/** Default waterfall: NVIDIA, Groq, Gemini (often overloaded), OpenRouter (free, ~50 requests/day), then paid OpenAI last. */
-export const DEFAULT_PROVIDER_ORDER = ["nvidia", "groq", "google", "openrouter", "openai"];
+/**
+ * Default waterfall: NVIDIA, Groq, Gemini (often overloaded), Cerebras, Mistral, Cloudflare, OpenRouter
+ * (free, ~50 requests/day), your custom endpoint, then paid OpenAI last.
+ */
+export const DEFAULT_PROVIDER_ORDER = ["nvidia", "groq", "google", "cerebras", "mistral", "cloudflare", "openrouter", "custom", "openai"];
+const KNOWN_PROVIDERS = DEFAULT_PROVIDER_ORDER;
 
 /**
  * Provider order from BATON_PROVIDER_ORDER (both stages) or BATON_PLANNER_ORDER /
@@ -97,7 +105,10 @@ export function providerOrder(stage: "planner" | "relay"): string[] {
     .split(",")
     .map((s) => s.trim().toLowerCase().replace(/^gemini$/, "google"))
     .filter((s) => KNOWN_PROVIDERS.includes(s));
-  return [...new Set([...named, ...DEFAULT_PROVIDER_ORDER])];
+  // Providers left out go in default order; paid OpenAI stays last unless it was named.
+  const rest = DEFAULT_PROVIDER_ORDER.filter((p) => !named.includes(p));
+  const paidLast = named.includes("openai") && named[named.length - 1] === "openai" ? [...named.slice(0, -1), ...rest, "openai"] : [...named, ...rest];
+  return [...new Set(paidLast)];
 }
 
 /** Errors raised by orchestrate carry the history record id and any relay log so far. */
@@ -125,12 +136,20 @@ export async function orchestrate(
     openaiApiKey: req.keys?.openaiApiKey?.trim() || undefined,
     nvidiaApiKey: req.keys?.nvidiaApiKey?.trim() || undefined,
     openrouterApiKey: req.keys?.openrouterApiKey?.trim() || undefined,
+    cerebrasApiKey: req.keys?.cerebrasApiKey?.trim() || undefined,
+    mistralApiKey: req.keys?.mistralApiKey?.trim() || undefined,
+    cloudflareApiKey: req.keys?.cloudflareApiKey?.trim() || undefined,
+    customApiKey: req.keys?.customApiKey?.trim() || undefined,
   };
   const keyed = [
     keys.groqApiKey && "groq",
     keys.geminiApiKey && "google",
     keys.nvidiaApiKey && "nvidia",
+    keys.cerebrasApiKey && "cerebras",
+    keys.mistralApiKey && "mistral",
+    keys.cloudflareApiKey && "cloudflare",
     keys.openrouterApiKey && "openrouter",
+    keys.customApiKey && "custom",
     keys.openaiApiKey && "openai",
   ].filter((p): p is string => Boolean(p));
   // A provider order from the UI also switches providers off: only listed ones are used.

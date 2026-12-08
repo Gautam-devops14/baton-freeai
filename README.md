@@ -1,6 +1,6 @@
 # Baton
 
-A stateful relay orchestrator for free-tier LLM endpoints. Baton plans a project with Gemini 3.8 Flash, builds each artifact on Groq, and when Groq returns a 429 or times out it hands the work to Gemini. Supported providers: NVIDIA NIM, Groq, Gemini, OpenRouter (free `:free` models) and OpenAI (paid). Add any combination of keys; more keys mean more fallbacks. The task keeps going without restarting, because all context lives in a shared workspace rather than in any one model's chat history.
+A stateful relay orchestrator for free-tier LLM endpoints. Baton plans a project with Gemini 3.8 Flash, builds each artifact on Groq, and when Groq returns a 429 or times out it hands the work to Gemini. Supported providers: NVIDIA NIM, Groq, Gemini, Cerebras, Mistral, Cloudflare Workers AI, OpenRouter (free `:free` models), any OpenAI-compatible endpoint (custom) and OpenAI (paid). Add any combination of keys; more keys mean more fallbacks. The task keeps going without restarting, because all context lives in a shared workspace rather than in any one model's chat history.
 
 ## Quick start
 
@@ -50,6 +50,19 @@ Click **Continue this project** on any run with files, then type what to change 
 ## OpenRouter
 
 One key (from openrouter.ai/keys) gives access to many models. Baton uses **`openrouter/free`**, OpenRouter's own router, which always sends the request to a model that is free right now. That matters because individual `:free` models get withdrawn (they then answer 404 "use the paid slug instead"; Baton never follows that). If the router fails, discovery only considers `:free` models, so Baton never spends credits. Free use is capped at about 50 requests a day: when OpenRouter reports that daily cap, Baton skips it for an hour (`BATON_DAILY_LIMIT_SKIP_MS`) instead of retrying every run. Models: `OPENROUTER_CODE_MODELS` / `OPENROUTER_GENERAL_MODELS`.
+
+## More providers
+
+All of these have a free tier and are called with the same OpenAI-style request, so failover, pacing and the error messages work the same way. Add the keys in **Settings** (or in `.env`).
+
+| Provider | Key field | Free limit (check the provider's page; they change) | Baton's guard |
+|---|---|---|---|
+| Cerebras | `csk-...` from cloud.cerebras.ai | about 1M tokens/day, ~60k tokens/min | paced to 60k tokens/min; "tokens per day" skips it until reset |
+| Mistral | key from console.mistral.ai (free "Experiment" plan) | rate-limited, ~500k tokens/min | paced to 500k tokens/min; Codestral for code |
+| Cloudflare Workers AI | `ACCOUNT_ID:API_TOKEN` | 10,000 "neurons" a day | asks for 8192 output tokens (default is 256); "daily free allocation" skips it until reset |
+| Custom | `BASE_URL [API_KEY] [MODEL]`, e.g. `http://localhost:11434/v1 none qwen2.5-coder` | whatever that endpoint allows | normal failover |
+
+Free only if your account is free: on a Mistral paid plan or Cloudflare Workers Paid, usage beyond the free allowance is billed. OpenAI is always paid and always last. The custom slot can point at a local Ollama / LM Studio, a LiteLLM proxy, or FreeLLMAPI (`http://localhost:3001/v1 freellmapi-... auto`).
 
 ## Text files only
 

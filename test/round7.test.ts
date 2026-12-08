@@ -57,7 +57,7 @@ test("default order is NVIDIA -> Groq -> Gemini -> OpenAI for planning and build
 
 test("order is configurable; 'gemini' is accepted, unknown names ignored, missing providers appended", () => {
   withEnv({ BATON_PLANNER_ORDER: undefined, BATON_RELAY_ORDER: undefined, BATON_PROVIDER_ORDER: "gemini, groq, bogus" }, () => {
-    assert.deepEqual(providerOrder("relay"), ["google", "groq", "nvidia", "openrouter", "openai"]);
+    assert.deepEqual(providerOrder("relay"), ["google", "groq", "nvidia", "cerebras", "mistral", "cloudflare", "openrouter", "custom", "openai"]);
   });
 });
 

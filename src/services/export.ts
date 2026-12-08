@@ -15,6 +15,10 @@ const PROVIDER_LABEL: Record<string, string> = {
   nvidia: "NVIDIA NIM",
   openrouter: "OpenRouter",
   openai: "OpenAI",
+  cerebras: "Cerebras",
+  mistral: "Mistral",
+  cloudflare: "Cloudflare",
+  custom: "Custom",
   baton: "Baton",
 };
 const label = (p: string) => PROVIDER_LABEL[p] ?? p;

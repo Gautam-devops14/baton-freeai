@@ -32,6 +32,10 @@ const PROVIDER_NAMES: Record<string, string> = {
   nvidia: "NVIDIA NIM",
   openrouter: "OpenRouter",
   openai: "OpenAI",
+  cerebras: "Cerebras",
+  mistral: "Mistral",
+  cloudflare: "Cloudflare Workers AI",
+  custom: "your custom endpoint",
 };
 
 const ROLE_BY_TYPE: Record<BatonWorkspace["taskType"], string> = {

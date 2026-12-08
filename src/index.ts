@@ -17,6 +17,7 @@ import { GEMINI_BASE_URL, GEMINI_MODELS } from "./providers/gemini.js";
 import { NVIDIA_BASE_URL, NVIDIA_MODELS } from "./providers/nvidia.js";
 import { OPENAI_BASE_URL, OPENAI_MODELS } from "./providers/openai.js";
 import { OPENROUTER_BASE_URL, OPENROUTER_MODELS } from "./providers/openrouter.js";
+import { CEREBRAS_BASE_URL, CEREBRAS_MODELS, CLOUDFLARE_MODELS, MISTRAL_BASE_URL, MISTRAL_MODELS } from "./providers/extra.js";
 import { WORKSPACE_TTL_SECONDS } from "./services/storage.js";
 import { testKeys } from "./services/keytest.js";
 import { allExportFiles, chatExportFiles, groupChats } from "./services/export.js";
@@ -48,9 +49,9 @@ const orchestrateSchema = {
       clientRunId: { type: "string", pattern: "^[a-f0-9]{8,64}$" },
       providerOrder: {
         type: "array",
-        maxItems: 5,
+        maxItems: 10,
         uniqueItems: true,
-        items: { type: "string", enum: ["nvidia", "groq", "google", "gemini", "openrouter", "openai"] },
+        items: { type: "string", enum: ["nvidia", "groq", "google", "gemini", "cerebras", "mistral", "cloudflare", "openrouter", "custom", "openai"] },
       },
       taskType: { type: "string", enum: ["code", "document", "analysis"] },
       keys: {
@@ -62,6 +63,10 @@ const orchestrateSchema = {
           openaiApiKey: { type: "string", maxLength: 512 },
           nvidiaApiKey: { type: "string", maxLength: 512 },
           openrouterApiKey: { type: "string", maxLength: 512 },
+          cerebrasApiKey: { type: "string", maxLength: 512 },
+          mistralApiKey: { type: "string", maxLength: 512 },
+          cloudflareApiKey: { type: "string", maxLength: 512 },
+          customApiKey: { type: "string", maxLength: 1024 },
         },
       },
     },
@@ -178,8 +183,11 @@ export function buildServer(opts: ServerOptions = {}): FastifyInstance {
         nvidia: NVIDIA_MODELS,
         openrouter: OPENROUTER_MODELS,
         openai: OPENAI_MODELS,
+        cerebras: CEREBRAS_MODELS,
+        mistral: MISTRAL_MODELS,
+        cloudflare: CLOUDFLARE_MODELS,
       },
-      endpoints: { groq: GROQ_BASE_URL, google: GEMINI_BASE_URL, nvidia: NVIDIA_BASE_URL, openrouter: OPENROUTER_BASE_URL, openai: OPENAI_BASE_URL },
+      endpoints: { groq: GROQ_BASE_URL, google: GEMINI_BASE_URL, nvidia: NVIDIA_BASE_URL, openrouter: OPENROUTER_BASE_URL, openai: OPENAI_BASE_URL, cerebras: CEREBRAS_BASE_URL, mistral: MISTRAL_BASE_URL },
       settings: {
         providerTimeoutMs: DEFAULT_TIMEOUT_MS,
         overloadRetryMs: Number(process.env.BATON_OVERLOAD_RETRY_MS ?? 2000),
@@ -330,7 +338,7 @@ export function buildServer(opts: ServerOptions = {}): FastifyInstance {
           properties: {
             historyId: { type: "string", pattern: "^(ws|run)_[A-Za-z0-9_]+$" },
             step: { type: "integer", minimum: 0, maximum: 100 },
-            provider: { type: "string", enum: ["nvidia", "groq", "google", "openrouter", "openai"] },
+            provider: { type: "string", enum: ["nvidia", "groq", "google", "cerebras", "mistral", "cloudflare", "openrouter", "custom", "openai"] },
             model: { type: "string", maxLength: 200 },
             keys: orchestrateSchema.body.properties.keys,
           },

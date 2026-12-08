@@ -468,7 +468,7 @@ export const UI_HTML = /* html */ `<!doctype html>
     if (s < 86400) return Math.floor(s / 3600) + " h ago";
     return new Date(iso).toLocaleDateString();
   }
-  const PROVIDER_LABEL = { groq: "Groq", google: "Gemini", nvidia: "NVIDIA NIM", openrouter: "OpenRouter", openai: "OpenAI", baton: "Baton" };
+  const PROVIDER_LABEL = { groq: "Groq", google: "Gemini", nvidia: "NVIDIA NIM", openrouter: "OpenRouter", openai: "OpenAI", cerebras: "Cerebras", mistral: "Mistral", cloudflare: "Cloudflare", custom: "Custom", baton: "Baton" };
   const STATUS_TEXT = { success: "Done", partial: "Partly done", failed: "Failed", error: "Error", gated: "Answered locally", answered: "Answer", stopped: "Stopped" };
 
   // ---------- icons (static SVG markup; Lucide-style strokes) ----------
@@ -546,10 +546,14 @@ export const UI_HTML = /* html */ `<!doctype html>
     ["nvidia", "nvidiaApiKey", "NVIDIA NIM", "nvapi-...", "https://build.nvidia.com"],
     ["groq", "groqApiKey", "Groq", "gsk_...", "https://console.groq.com/keys"],
     ["gemini", "geminiApiKey", "Gemini", "AIza...", "https://aistudio.google.com/apikey"],
+    ["cerebras", "cerebrasApiKey", "Cerebras (free, very fast)", "csk-...", "https://cloud.cerebras.ai"],
+    ["mistral", "mistralApiKey", "Mistral (free Experiment plan)", "Mistral API key", "https://console.mistral.ai/api-keys"],
+    ["cloudflare", "cloudflareApiKey", "Cloudflare Workers AI (free daily allowance)", "ACCOUNT_ID:API_TOKEN", "https://dash.cloudflare.com/profile/api-tokens"],
     ["openrouter", "openrouterApiKey", "OpenRouter (free models)", "sk-or-...", "https://openrouter.ai/keys"],
+    ["custom", "customApiKey", "Custom OpenAI-compatible endpoint", "BASE_URL [API_KEY] [MODEL], e.g. http://localhost:11434/v1 none qwen2.5-coder", "https://github.com/Gautam-devops14/baton-freeai#more-providers"],
     ["openai", "openaiApiKey", "OpenAI (paid)", "sk-...", "https://platform.openai.com/api-keys"],
   ];
-  const keys = { nvidia: "", groq: "", gemini: "", openrouter: "", openai: "" };
+  const keys = { nvidia: "", groq: "", gemini: "", cerebras: "", mistral: "", cloudflare: "", openrouter: "", custom: "", openai: "" };
   // On by default: keys survive server restarts and reloads. Only off if the user unticked it ("0").
   let remember = store.get("baton.remember") !== "0";
   if (remember) for (const [k] of KEY_FIELDS) keys[k] = store.get("baton." + k) || "";
@@ -607,7 +611,7 @@ export const UI_HTML = /* html */ `<!doctype html>
   $("keyWarnBtn").onclick = openSettings;
   $("saveSettings").onclick = saveSettings;
   $("closeSettings").onclick = () => $("settingsDlg").close();
-  const PROVIDER_FIELD = { nvidia: "nvidia", groq: "groq", google: "gemini", openrouter: "openrouter", openai: "openai" };
+  const PROVIDER_FIELD = { nvidia: "nvidia", groq: "groq", google: "gemini", cerebras: "cerebras", mistral: "mistral", cloudflare: "cloudflare", openrouter: "openrouter", custom: "custom", openai: "openai" };
   $("testKeys").onclick = async () => {
     const draft = Object.fromEntries(KEY_FIELDS.map(([k, field]) => [field, ($("key_" + k).value || "").trim() || undefined]));
     for (const [k] of KEY_FIELDS) { const r = $("keyres_" + k); r.className = "keyres muted"; r.textContent = ($("key_" + k).value || "").trim() ? "Testing..." : ""; }
@@ -630,8 +634,8 @@ export const UI_HTML = /* html */ `<!doctype html>
   };
 
   // ===================== Provider order =====================
-  const ALL_PROVIDERS = ["nvidia", "groq", "google", "openrouter", "openai"];
-  const KEY_OF = { nvidia: "nvidia", groq: "groq", google: "gemini", openrouter: "openrouter", openai: "openai" };
+  const ALL_PROVIDERS = ["nvidia", "groq", "google", "cerebras", "mistral", "cloudflare", "openrouter", "custom", "openai"];
+  const KEY_OF = { nvidia: "nvidia", groq: "groq", google: "gemini", cerebras: "cerebras", mistral: "mistral", cloudflare: "cloudflare", openrouter: "openrouter", custom: "custom", openai: "openai" };
   // A key typed in this browser OR one in the server's .env (server ids are "gemini"; the order uses "google").
   const hasKey = (p) => !!(keys[KEY_OF[p]] || "").trim() || serverKeySet.has(KEY_OF[p]) || serverKeySet.has(p);
   let order = null;
@@ -639,7 +643,13 @@ export const UI_HTML = /* html */ `<!doctype html>
     const saved = JSON.parse(store.get("baton.order") || "null");
     if (Array.isArray(saved)) order = saved.filter((o) => ALL_PROVIDERS.includes(o.id));
   } catch {}
-  const completeOrder = (list) => { const seen = new Set(list.map((o) => o.id)); return list.concat(ALL_PROVIDERS.filter((p) => !seen.has(p)).map((id) => ({ id, on: true }))); };
+  // New providers join a saved order just before paid OpenAI, which stays last.
+  const completeOrder = (list) => {
+    const seen = new Set(list.map((o) => o.id));
+    const added = ALL_PROVIDERS.filter((p) => !seen.has(p)).map((id) => ({ id, on: true }));
+    const at = list.findIndex((o) => o.id === "openai");
+    return at === list.length - 1 ? list.slice(0, at).concat(added, list.slice(at)) : list.concat(added);
+  };
   async function defaultOrder() {
     const d = await loadDebug();
     const ids = d ? d.providerOrder.relay : ALL_PROVIDERS;
@@ -1411,6 +1421,7 @@ export const UI_HTML = /* html */ `<!doctype html>
     const d = await loadDebug();
     const m = d ? d.models : {};
     modelCatalog = { groq: [...new Set([...(m.groq ? m.groq.code : []), ...(m.groq ? m.groq.general : [])])], google: m.google || [], nvidia: [...new Set([...(m.nvidia ? m.nvidia.code : []), ...(m.nvidia ? m.nvidia.general : [])])], openrouter: [...new Set([...(m.openrouter ? m.openrouter.code : []), ...(m.openrouter ? m.openrouter.general : [])])], openai: m.openai || [] };
+    for (const p of ["cerebras", "mistral", "cloudflare"]) modelCatalog[p] = [...new Set([...(m[p] ? m[p].code : []), ...(m[p] ? m[p].general : [])])];
     return modelCatalog;
   }
   function replayForm(rec, c) {
@@ -1551,7 +1562,7 @@ export const UI_HTML = /* html */ `<!doctype html>
     body.replaceChildren(
       sec("Server", refresh, kv([["Started", new Date(d.server.startedAt).toLocaleString()], ["Uptime", Math.round(d.server.uptimeSec / 60) + " min"], ["Node", d.server.node], ["Data folder", d.server.dataDir], ["Saved runs", d.server.historyRuns]])),
       sec("Provider order (server default)", "", kv([["Planning", d.providerOrder.planner.map(label).join(" → ")], ["Building", d.providerOrder.relay.map(label).join(" → ")]])),
-      sec("Models (tried in order)", "", table(["Provider", "Code", "Other tasks"], [["Groq", d.models.groq.code.join(", "), d.models.groq.general.join(", ")], ["Gemini", d.models.google.join(", "), "same"], ["NVIDIA NIM", d.models.nvidia.code.join(", "), d.models.nvidia.general.join(", ")], ["OpenRouter", d.models.openrouter.code.join(", "), d.models.openrouter.general.join(", ")], ["OpenAI", d.models.openai.join(", "), "same"]])),
+      sec("Models (tried in order)", "", table(["Provider", "Code", "Other tasks"], [["Groq", d.models.groq.code.join(", "), d.models.groq.general.join(", ")], ["Gemini", d.models.google.join(", "), "same"], ["NVIDIA NIM", d.models.nvidia.code.join(", "), d.models.nvidia.general.join(", ")], ["OpenRouter", d.models.openrouter.code.join(", "), d.models.openrouter.general.join(", ")], ["OpenAI", d.models.openai.join(", "), "same"]].concat([["Cerebras", "cerebras"], ["Mistral", "mistral"], ["Cloudflare", "cloudflare"]].filter((x) => d.models[x[1]]).map((x) => [x[0], d.models[x[1]].code.join(", "), d.models[x[1]].general.join(", ")])))),
       sec("Settings", "", kv([["Provider timeout", s.providerTimeoutMs + " ms"], ["Overload retry wait", s.overloadRetryMs + " ms"], ["Busy provider skip", Math.round(s.busySkipMs / 60000) + " min"], ["Daily-limit skip", Math.round((s.dailyLimitSkipMs || 0) / 60000) + " min"], ["Retired model memory", Math.round(s.deadModelTtlMs / 3600000) + " h"], ["Download links", Math.round(s.workspaceTtlSec / 60) + " min, then from history"], ["History limit", s.historyMax + " runs"]])),
       sec("What Baton remembers", forget, m.retiredModels.length || m.discoveredModels.length || m.busyProviders.length
         ? el("div", {}, m.busyProviders.length ? table(["Skipped provider", "Key", "Until", "Why"], m.busyProviders.map((b) => [label(b.provider), b.keyHash, until(b.until), b.reason || "busy"])) : null,

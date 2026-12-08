@@ -15,7 +15,7 @@ import { estimateTokens } from "../providers/client.js";
 import { attachBreakdown, log, logBusySkips, logModelSwaps, traceFor } from "./logging.js";
 
 /** We ask for 2-4 tasks (spec), but accept a 1-task plan rather than failing a small request. */
-const PROVIDER_LABELS: Record<string, string> = { groq: "Groq", google: "Gemini", gemini: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI" };
+const PROVIDER_LABELS: Record<string, string> = { groq: "Groq", google: "Gemini", gemini: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI", cerebras: "Cerebras", mistral: "Mistral", cloudflare: "Cloudflare", custom: "Custom" };
 
 export const MIN_TASKS = 2;
 /**
@@ -670,7 +670,7 @@ export interface PlanAttempt {
   reason: string;
 }
 
-const PROVIDER_LABEL: Record<string, string> = { google: "Gemini", groq: "Groq", openai: "OpenAI", nvidia: "NVIDIA NIM", openrouter: "OpenRouter" };
+const PROVIDER_LABEL: Record<string, string> = { google: "Gemini", groq: "Groq", openai: "OpenAI", nvidia: "NVIDIA NIM", openrouter: "OpenRouter", cerebras: "Cerebras", mistral: "Mistral", cloudflare: "Cloudflare", custom: "Custom" };
 
 const HINTS: Record<string, (provider: string) => string> = {
   overloaded: (p) => `${p}'s servers are busy right now; this is usually temporary, so try again in a minute`,
@@ -700,7 +700,7 @@ export class PlanningError extends Error {
     if (hints.length) parts.push(`What to do: ${hints.join("; ")}.`);
     if (providerCount < 5) {
       const used = new Set(attempts.map((a) => a.provider));
-      const missing = ["groq", "google", "nvidia", "openrouter", "openai"].filter((p) => !used.has(p)).map(label);
+      const missing = ["groq", "google", "nvidia", "cerebras", "mistral", "openrouter"].filter((p) => !used.has(p)).map(label);
       const names = missing.length > 1 ? `${missing.slice(0, -1).join(", ")} or ${missing[missing.length - 1]}` : missing[0];
       if (missing.length) parts.push(`Tip: adding a ${names} key gives Baton more providers to fall back on.`);
     }

@@ -70,7 +70,15 @@ async function testOne(t: ProviderTarget): Promise<KeyTestResult> {
         ...extra,
       };
     }
+    if (t.provider === "cloudflare") {
+      // Workers AI has no OpenAI-style /models; its model search checks the account id and token together.
+      const c = await get(`${base.replace(/\/ai\/v1$/, "")}/ai/models/search?per_page=100`, t.apiKey);
+      if (c.status !== 200) return { provider: t.provider, ok: false, status: c.status, message: `HTTP ${c.status}: ${errMessage(c)}` };
+      const a = availability(t, ((c.body?.result ?? []) as any[]).map((x) => x.name).filter((x) => typeof x === "string"));
+      return { provider: t.provider, ok: true, status: 200, message: "Key accepted", ...a };
+    }
     const r = await get(`${base}/models`, t.apiKey);
+    if (t.provider === "custom" && r.status === 404) return { provider: t.provider, ok: true, status: 404, message: "Endpoint reachable (it doesn't list its models)" };
     if (r.status !== 200) return { provider: t.provider, ok: false, status: r.status, message: `HTTP ${r.status}: ${errMessage(r)}` };
     const ids = ((r.body?.data ?? r.body?.models ?? []) as any[]).map((x) => x.id ?? x.name).filter((x) => typeof x === "string");
     const a = availability(t, ids);

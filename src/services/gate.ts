@@ -34,7 +34,7 @@ const CANNED_CHIT_CHAT: Record<Tone, string> = {
   greeting: "Hi! Describe a project (code, a document, or an analysis) and Baton will plan and build it.",
   smalltalk: "Doing great and ready to build! Tell me what you'd like to make: an app, a page, a script, a document...",
   identity:
-    "I'm Baton: a relay that plans your project and builds it file by file across free AI models (NVIDIA, Groq, Gemini, OpenRouter), " +
+    "I'm Baton: a relay that plans your project and builds it file by file across free AI models (NVIDIA, Groq, Gemini, Cerebras, Mistral, Cloudflare, OpenRouter), " +
     "switching providers automatically when one is busy. Describe what you want to build.",
   capabilities: "", // filled with the help text below
   thanks: "Glad it helped! Ask for a change or a new project whenever you're ready.",
@@ -67,14 +67,14 @@ export function normalize(prompt: string): string {
 /** Extra forgiveness for small talk only: drop digits ("thanks123"), squeeze repeated letters ("heyyy", "thankssss"). */
 const casual = (text: string) => text.replace(/\d+/g, " ").replace(/([a-z])\1{2,}/g, "$1").replace(/\s+/g, " ").trim();
 
-const PROVIDER_LABEL: Record<string, string> = { groq: "Groq", google: "Gemini", gemini: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI" };
+const PROVIDER_LABEL: Record<string, string> = { groq: "Groq", google: "Gemini", gemini: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI", cerebras: "Cerebras", mistral: "Mistral", cloudflare: "Cloudflare", custom: "Custom" };
 
 /** User-facing status: which providers can be used right now. */
 export function statusText(providers: string[] = []): string {
   const names = [...new Set(providers.map((p) => PROVIDER_LABEL[p] ?? p))];
   return names.length
     ? `Baton is ready. Providers with keys: ${names.map((n) => `${n} ✓`).join(" ")}`
-    : "Baton is ready, but no provider has a key yet. Add one in Settings (Groq, Gemini, NVIDIA or OpenRouter are free).";
+    : "Baton is ready, but no provider has a key yet. Add one in Settings (Groq, Gemini, NVIDIA, Cerebras, Mistral, Cloudflare and OpenRouter are free).";
 }
 
 // Words the gate knows. Typos of these (4+ letters) are corrected before matching: "statos" -> "status".

@@ -229,7 +229,7 @@ test("Gemini-only and overloaded: retries once, then a clear 502 with a hint", a
   const msg = res.json().message;
   assert.match(msg, /google: HTTP 503 model overloaded/);
   assert.match(msg, /Gemini's servers are busy right now/);
-  assert.match(msg, /Tip: adding a Groq, NVIDIA NIM, OpenRouter or OpenAI key/);
+  assert.match(msg, /Tip: adding a Groq, NVIDIA NIM, Cerebras, Mistral or OpenRouter key/);
   assert.equal(calls.filter((c) => c.url.endsWith("/chat/completions")).length, 4, "2 models x 2 passes");
 });
 

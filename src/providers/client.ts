@@ -187,7 +187,7 @@ const overloadOpenMs = () => Number(process.env.BATON_OVERLOAD_OPEN_MS ?? 60_000
  * "groq=8192,groq:openai/gpt-oss-120b=32768"). Used to route a big file rewrite to a model that can fit it.
  */
 export function maxOutputTokens(provider: string, model: string): number {
-  const defaults: Record<string, number> = { groq: 8192, google: 65536, nvidia: 16384, openrouter: 16384, openai: 16384 };
+  const defaults: Record<string, number> = { groq: 8192, google: 65536, nvidia: 16384, openrouter: 16384, openai: 16384, cerebras: 8192, mistral: 8192, cloudflare: 8192, custom: 8192 };
   let general = defaults[provider] ?? 8192;
   for (const part of (process.env.BATON_MAX_OUTPUT_TOKENS ?? "").split(",").map((x) => x.trim()).filter(Boolean)) {
     const [name, value] = part.split("=");
@@ -219,7 +219,7 @@ const BAD_KEY_TEXT = /api[ _-]?key not valid|invalid api[ _-]?key|incorrect api 
 /** OpenAI answers 429 + insufficient_quota when the account has no credit: not temporary. */
 const BILLING_TEXT = /insufficient_quota|check your plan and billing|billing details|credit balance is too low|insufficient credits/i;
 /** Daily caps (e.g. OpenRouter "free-models-per-day") won't lift in minutes: skip the provider for longer. */
-const DAILY_LIMIT_TEXT = /per[- _]?day|daily (?:limit|quota)|requests per day|RPD/i;
+const DAILY_LIMIT_TEXT = /per[- _]?day|daily (?:limit|quota)|daily free allocation|requests per day|RPD|\bTPD\b/i;
 const OVERLOAD_TEXT = /high demand|overloaded|"UNAVAILABLE"|try again later/i;
 
 // ---- Quota / billing classifier: reads the whole error body, not just the status code ----
@@ -681,7 +681,8 @@ async function requestUntraced(
   const body: Record<string, unknown> = { model, messages, stream: true };
   if (allowStreamOptions && target.streamUsage !== false) body.stream_options = { include_usage: true };
   if (target.sendTemperature !== false) body.temperature = opts.temperature ?? 0.2;
-  if (opts.maxTokens) body.max_tokens = opts.maxTokens;
+  const maxTokens = opts.maxTokens ?? target.defaultMaxTokens;
+  if (maxTokens) body.max_tokens = maxTokens;
   if (opts.jsonMode && target.supportsJsonMode !== false) body.response_format = { type: "json_object" };
 
   // First-chunk wait: normally 12s, but never past the milestone's deadline (minimum 3s, so a call gets a fair try).
