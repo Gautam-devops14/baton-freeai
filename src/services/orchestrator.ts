@@ -1,5 +1,6 @@
 // Wires the four pipeline stages together (spec §3).
 
+import { userReason } from "../providers/client.js";
 import { randomBytes } from "node:crypto";
 import { geminiTarget } from "../providers/gemini.js";
 import { groqTarget } from "../providers/groq.js";
@@ -24,6 +25,9 @@ import { linkedToProject } from "./relevance.js";
 import { runRelay } from "./relay.js";
 import type { HistoryRecord, HistoryStore } from "./history.js";
 import type { WorkspaceStore } from "./storage.js";
+
+/** Provider names as the user sees them. */
+const PROVIDER_LABELS: Record<string, string> = { groq: "Groq", google: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI" };
 
 /** continueFrom names a run that doesn't exist or has no files to build on. */
 export class FollowUpError extends Error {
@@ -322,7 +326,8 @@ export async function orchestrate(
     // Stage 3 — relay execution with failover.
     const allDone = await runRelay(ws, { targets: targets.relay });
     const completed = ws.tasks.filter((t) => t.status === "completed");
-    return await finishBuild(allDone ? "success" : completed.length > 0 ? "partial" : "failed");
+    const status = allDone ? "success" : completed.length > 0 ? "partial" : "failed";
+    return await finishBuild(status, status === "success" ? undefined : failureMessage(ws));
   } catch (err) {
     // Stop pressed: keep every file finished so far, like a partial run, so it can be downloaded or resumed.
     if (isCancelled(err)) {
@@ -346,6 +351,30 @@ export async function orchestrate(
     }
     emit?.({ type: "done", status: "error", historyId, message });
     throw err;
+  }
+
+  /** A failed or partial run always says why, in plain words. */
+  function failureMessage(w: BatonWorkspace): string {
+    const failedFiles = w.tasks.filter((t) => t.status !== "completed");
+    const done = w.tasks.length - failedFiles.length;
+    const label = (p: string) => PROVIDER_LABELS[p] ?? p;
+    const steps = new Set(failedFiles.map((t) => t.id));
+    const recent = (w.failures ?? []).filter((f) => steps.has(f.step));
+    const latest = new Map<string, NonNullable<BatonWorkspace["failures"]>[number]>();
+    for (const f of recent.length ? recent : (w.failures ?? [])) latest.set(f.provider, f); // newest per provider
+    const names = failedFiles.map((t) => t.targetArtifact);
+    const what = names.length > 3 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+    const head = done ? `Built ${done} of ${w.tasks.length} files; ${what} didn't build.` : `Couldn't build ${what || "the project"}.`;
+    const list = [...latest.values()];
+    if (!list.length) return `${head} No provider gave a usable reply; open the run details for the log.`;
+    const temporary = ["rate_limit", "overloaded", "server", "timeout", "network"];
+    if (list.every((f) => temporary.includes(f.kind))) {
+      const waits = list.filter((f) => f.readyAt !== undefined).sort((a, b) => a.readyAt! - b.readyAt!);
+      const soon = waits[0];
+      const secs = soon ? Math.max(1, Math.ceil((soon.readyAt! - Date.now()) / 1000)) : 0;
+      return `${head} All providers are rate-limited or busy right now.${soon ? ` ${label(soon.provider)} is free again in ${secs}s.` : " Try again in a minute."}`;
+    }
+    return `${head} ${list.map((f) => `${label(f.provider)}: ${userReason(label(f.provider), f.kind, f.readyAt !== undefined ? f.readyAt - Date.now() : undefined)}`).join("; ")}.`;
   }
 
   async function finishBuild(status: OrchestrateResponse["status"], message?: string): Promise<OrchestrateResponse> {

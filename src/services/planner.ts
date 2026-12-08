@@ -4,7 +4,7 @@
 
 import { chatCompletion, isCancelled, isTransient, ProviderError, stepDeadlineMs } from "../providers/client.js";
 import { GENERIC_CLARIFY } from "./gate.js";
-import { selectRelevantFiles } from "./relevance.js";
+import { isBehaviourQuestion, scriptView, selectRelevantFiles } from "./relevance.js";
 import type { BatonTask, BatonWorkspace, ChatMessage, ProviderTarget } from "../types.js";
 import { safeArtifactPath } from "./paths.js";
 import { backoffRounds, countdownSleep, fullJitterDelay } from "./retry.js";
@@ -292,7 +292,13 @@ export function buildFileAnswerMessages(ws: BatonWorkspace, paths: string[], out
     {
       role: "user",
       content:
-        `## Question\n${ws.userPrompt}\n\n${paths.map((p) => `=== ${p} ===\n${ws.artifacts[p]}`).join("\n")}` +
+        `## Question\n${ws.userPrompt}\n\n${paths
+          .map((p) => {
+            // Behaviour question about a big single-file app: its scripts in full, the markup/CSS as an outline.
+            const view = isBehaviourQuestion(ws.userPrompt) ? scriptView(p, ws.artifacts[p]) : undefined;
+            return view ? `=== ${p} (scripts in full, markup outlined) ===\n${view}` : `=== ${p} ===\n${ws.artifacts[p]}`;
+          })
+          .join("\n")}` +
         (outlines.length ? `\n\n## Other project files (outlines only)\n${outlines.map((p) => `=== ${p} ===\n${outlineFile(p, ws.artifacts[p], 400)}`).join("\n")}` : ""),
     },
   ];
@@ -672,8 +678,8 @@ const HINTS: Record<string, (provider: string) => string> = {
   billing: (p) =>
     p === "OpenAI"
       ? "your OpenAI account has no credit; add a payment method at platform.openai.com/settings/organization/billing"
-      : `your ${p} account has no credit`,
-  auth: (p) => `check that the ${p} API key is correct`,
+      : `your ${p} key has no quota or credit left`,
+  auth: (p) => `your ${p} key is invalid; check it in Settings`,
   model_unavailable: (p) => `${p} no longer offers the configured models; update the model list in your environment`,
   invalid_plan: (p) => `${p} answered, but its plan wasn't usable; try again or rephrase the request`,
   timeout: (p) => `${p} took too long to answer; try again`,

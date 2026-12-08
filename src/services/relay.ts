@@ -444,6 +444,14 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
         const pe =
           err instanceof ProviderError ? err : new ProviderError((err as Error).message ?? String(err), "network");
         logModelSwaps(ws, task.id, target.provider, pe.skippedModels);
+        (ws.failures ??= []).push({
+          step: task.id,
+          file: task.targetArtifact,
+          provider: target.provider,
+          kind: pe.kind,
+          reason: pe.reason,
+          ...(["rate_limit", "overloaded", "server"].includes(pe.kind) ? { readyAt: Date.now() + (pe.retryAfterMs ?? DEFAULT_COOLDOWN_MS) } : {}),
+        });
         if (pe.kind === "rate_limit" || pe.kind === "server" || pe.kind === "overloaded") {
           cooldowns.set(keyOf(target), now() + (pe.retryAfterMs ?? DEFAULT_COOLDOWN_MS));
         } else if (pe.kind === "billing" || pe.kind === "auth" || pe.kind === "model_unavailable") {

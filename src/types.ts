@@ -166,6 +166,8 @@ export interface BatonWorkspace {
   /** Chat (conversation thread) this run belongs to. */
   chatId?: string;
   /** Set when the message was a question the planner answered directly (no build). */
+  /** Why provider calls failed in this run (newest last), for the user-facing message of a failed run. */
+  failures?: Array<{ step: number; file: string; provider: string; kind: string; reason: string; readyAt?: number }>;
   /** Follow-up message is a pasted snippet unrelated to the project: answer in chat, change no files. */
   standalone?: boolean;
   answer?: string;

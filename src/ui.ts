@@ -990,6 +990,9 @@ export const UI_HTML = /* html */ `<!doctype html>
       else if (rec.summary) summary = "Built " + rec.summary.completedTasks + " of " + rec.summary.totalTasks + " file" + (rec.summary.totalTasks === 1 ? "" : "s");
       body.append(el("div", { className: "summary-line", textContent: summary }));
       if (rec.status === "stopped") body.append(el("div", { className: "warnbox", textContent: "Stopped by you. Files finished before that are kept." }));
+      // Failed and partly-built runs always say why.
+      if (rec.status === "failed") body.append(el("div", { className: "errbox", textContent: rec.message || "No file could be built. Open the run details for the log." }));
+      if (rec.status === "partial" && rec.message) body.append(el("div", { className: "warnbox", textContent: rec.message }));
       const warns = (rec.executionLogs || []).filter((l) => l.event === "execute" && l.message.indexOf("(warning:") > 0);
       if (warns.length) body.append(el("div", { className: "warnbox", textContent: warns.map((l) => l.message.replace("Generated ", "").replace(" successfully", "")).join(" · ") }));
     }
@@ -1366,7 +1369,7 @@ export const UI_HTML = /* html */ `<!doctype html>
       ["Task type", rec.taskType], ["Keys used", (rec.providers || []).join(", ")], ["Provider order", (rec.providerOrder || []).map((p) => PROVIDER_LABEL[p] || p).join(" → ")],
       ["Tokens", u ? fmt(u.totalTokens) + " (" + fmt(u.promptTokens) + " in, " + fmt(u.completionTokens) + " out)" : ""], ["Files", Object.keys(rec.artifacts || {}).length],
     ])));
-    if (rec.message && rec.status === "error") out.push(sec("Error", "", el("div", { className: "errbox", textContent: rec.message })));
+    if (rec.message && (rec.status === "error" || rec.status === "failed" || rec.status === "partial")) out.push(sec("Error", "", el("div", { className: "errbox", textContent: rec.message })));
     const live = liveSection();
     if (live && liveEvents.some((x) => x.ev.type === "done" && x.ev.historyId === rec.id)) out.push(live);
     if (rec.parentId && rec.changes && (rec.changes.modified.length || rec.changes.added.length)) {

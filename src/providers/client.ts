@@ -222,6 +222,68 @@ const BILLING_TEXT = /insufficient_quota|check your plan and billing|billing det
 const DAILY_LIMIT_TEXT = /per[- _]?day|daily (?:limit|quota)|requests per day|RPD/i;
 const OVERLOAD_TEXT = /high demand|overloaded|"UNAVAILABLE"|try again later/i;
 
+// ---- Quota / billing classifier: reads the whole error body, not just the status code ----
+/** Per-minute limits: Gemini "...PerMinute...", Groq/OpenAI "tokens per minute (TPM)" / "per min (RPM)", OpenRouter "free-models-per-min". */
+const PER_MINUTE_TEXT = /per[ _-]?minute|PerMinute|per[ _-]?min\b|\b(?:RPM|TPM)\b/i;
+/** Hard billing problems: the account has no credit at all (OpenAI insufficient_quota code, OpenRouter/NVIDIA 402). */
+const NO_CREDIT_TEXT = /"(?:code|type)"\s*:\s*"insufficient_quota"|credit balance is too low|insufficient credits|credits? (?:are )?exhausted|payment required|out of credits/i;
+
+export type QuotaKind = "RATE_LIMIT" | "DAILY_QUOTA" | "NO_CREDIT" | "INVALID_KEY";
+
+/** Retry delay from the Retry-After header, "try again in 7.66s", or Gemini's RetryInfo {"retryDelay": "45s"}. */
+export function retryDelayMs(body: string, header: string | null = null): number | undefined {
+  const hinted = retryHint(header, body);
+  if (hinted !== undefined) return hinted;
+  const m = /"retryDelay"\s*:\s*"([\d.]+)s"/.exec(body);
+  return m ? Math.round(Number(m[1]) * 1000) : undefined;
+}
+
+/**
+ * What kind of quota/key problem an error body describes, for every provider's format (Gemini, Groq, NVIDIA,
+ * OpenRouter, OpenAI). Undefined when it isn't one. Gemini's per-minute 429 says "check your plan and billing
+ * details" just like OpenAI's no-credit error, so the quota name and retry delay decide, not that sentence.
+ */
+export function classifyQuotaError(status: number, body: string, retryAfterHeader: string | null = null): { kind: QuotaKind; retryAfterMs?: number } | undefined {
+  if (status === 413 || TOO_LARGE_TEXT.test(body)) return undefined; // too big for this provider, not a quota problem
+  if (status === 401 || (status === 403 && !RATE_LIMIT_TEXT.test(body)) || BAD_KEY_TEXT.test(body)) return { kind: "INVALID_KEY" };
+  const quotaish = status === 429 || status === 402 || RATE_LIMIT_TEXT.test(body) || BILLING_TEXT.test(body) || NO_CREDIT_TEXT.test(body);
+  if (!quotaish) return undefined;
+  const retry = retryDelayMs(body, retryAfterHeader);
+  if (PER_MINUTE_TEXT.test(body)) return { kind: "RATE_LIMIT", retryAfterMs: retry ?? 60_000 };
+  if (DAILY_LIMIT_TEXT.test(body)) return { kind: "DAILY_QUOTA", retryAfterMs: retry };
+  if (retry !== undefined && retry <= 15 * 60_000) return { kind: "RATE_LIMIT", retryAfterMs: retry };
+  if (status === 402 || NO_CREDIT_TEXT.test(body)) return { kind: "NO_CREDIT" };
+  // Gemini quota errors without details are almost always the free tier's per-minute limit.
+  if (/RESOURCE_EXHAUSTED/.test(body)) return { kind: "RATE_LIMIT", retryAfterMs: 60_000 };
+  if (BILLING_TEXT.test(body)) return { kind: "NO_CREDIT" };
+  return undefined; // a plain 429: handled as a short rate limit
+}
+
+/** Plain-language reason for a provider failure, shown to the user. */
+export function userReason(providerLabel: string, kind: string, readyInMs?: number): string {
+  const when = readyInMs !== undefined && readyInMs > 0 ? ` (free again in ${Math.max(1, Math.ceil(readyInMs / 1000))}s)` : "";
+  switch (kind) {
+    case "rate_limit":
+      return `rate-limited${when}`;
+    case "overloaded":
+      return `servers busy${when}`;
+    case "billing":
+      return `your ${providerLabel} key has no quota or credit left`;
+    case "auth":
+      return `your ${providerLabel} key is invalid (check it in Settings)`;
+    case "timeout":
+      return "too slow to answer";
+    case "model_unavailable":
+      return "none of its models are available";
+    case "network":
+      return "couldn't be reached";
+    case "bad_response":
+      return "its reply failed the file check";
+    default:
+      return "request failed";
+  }
+}
+
 /** Retry hint from the Retry-After header, or from text like Groq's "Please try again in 7.66s" / "in 1m2.5s". */
 function retryHint(header: string | null, body: string): number | undefined {
   const fromHeader = parseRetryAfter(header);
@@ -553,9 +615,14 @@ function classifyError(target: ProviderTarget, model: string, status: number, ra
   const detail = raw.slice(0, 300);
   const retryAfterMs = retryHint(retryAfterHeader, raw);
   const said = providerMessage(raw);
-  if ((status === 429 || status === 402) && BILLING_TEXT.test(detail)) {
+  const quota = classifyQuotaError(status, raw, retryAfterHeader);
+  if (quota?.kind === "NO_CREDIT") {
     markProviderBusy(target, noCreditSkipMs(), SKIP_REASONS.noCredit); // won't fix itself soon: skip in later runs too
     return new ProviderError(`${target.provider} has no credit: ${detail}`, "billing", status);
+  }
+  if (quota?.kind === "RATE_LIMIT") {
+    // Per-minute limit: skip only until the retry delay is over, then use the provider again.
+    return new ProviderError(`${target.provider} rate limited (per minute): ${detail}`, "rate_limit", status, quota.retryAfterMs);
   }
   if (status === 413 || TOO_LARGE_TEXT.test(detail)) {
     const e = new ProviderError(`${target.provider} request too large: ${detail}`, "client", status === 413 ? 413 : status, undefined, [], said);
@@ -563,7 +630,7 @@ function classifyError(target: ProviderTarget, model: string, status: number, ra
     e.accountLevel = true; // a smaller model of the same provider won't take it either: pass on at once
     return e;
   }
-  if (status === 429 && DAILY_LIMIT_TEXT.test(detail)) {
+  if (quota?.kind === "DAILY_QUOTA" || (status === 429 && DAILY_LIMIT_TEXT.test(detail))) {
     markProviderBusy(target, dailyLimitSkipMs(), SKIP_REASONS.dailyLimit);
     const e = new ProviderError(`${target.provider} daily limit reached: ${detail}`, "rate_limit", status, retryAfterMs, [], said);
     e.accountLevel = true;

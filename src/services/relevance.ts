@@ -2,6 +2,7 @@
 // Deterministic and free: filename/keyword match against the question, plus the files that load or import them.
 
 import { posix } from "node:path";
+import { outlineFile } from "./outline.js";
 
 const STOP = new Set(
   ("why what how when where who which is are was were my the a an not after before does do doesn don dont can cant i it its " +
@@ -74,4 +75,19 @@ export function linkedToProject(message: string, artifacts: Record<string, strin
   if (!words.length) return false;
   const text = Object.entries(artifacts).map(([p, c]) => `${p}\n${c}`).join("\n").toLowerCase();
   return words.some((w) => text.includes(stem(w)));
+}
+
+/** A question about what the app does (saving, clicks, errors), not how it looks. */
+export const isBehaviourQuestion = (q: string) =>
+  /\b(sav\w*|stor\w*|localstorage|persist\w*|refresh\w*|reload\w*|click\w*|button|submit\w*|event|error\w*|bug|crash\w*|not working|doesn.?t work|won.?t|broken|fail\w*|undefined|null|console)\b/i.test(q);
+
+/**
+ * For a behaviour question about a big single HTML file: its <script> blocks in full and only an outline of the
+ * markup and CSS. Returns undefined when the file is small or has no inline script (send it whole).
+ */
+export function scriptView(path: string, html: string, minChars = 4000): string | undefined {
+  if (!/\.html?$/i.test(path) || html.length < minChars) return undefined;
+  const scripts = [...html.matchAll(/<script\b[^>]*>[\s\S]*?<\/script>/gi)].map((m) => m[0]).filter((s) => s.length > 40);
+  if (!scripts.length) return undefined;
+  return `<!-- markup and CSS: outline only -->\n${outlineFile(path, html, 800)}\n<!-- scripts: full text -->\n${scripts.join("\n")}`;
 }
