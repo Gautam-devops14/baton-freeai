@@ -556,7 +556,7 @@ export const UI_HTML = /* html */ `<!doctype html>
   // Providers whose key lives in the server's .env (names only; the keys never reach the browser).
   let serverKeySet = new Set();
   const keyCount = () => KEY_FIELDS.filter(([k]) => keys[k].trim() || serverKeySet.has(k)).length;
-  fetch("/api/server-keys").then((r) => r.json()).then((d) => { serverKeySet = new Set(d.providers || []); renderKeyStatus(); }).catch(() => {});
+  fetch("/api/server-keys").then((r) => r.json()).then((d) => { serverKeySet = new Set(d.providers || []); renderKeyStatus(); try { renderOrderChip(); } catch {} }).catch(() => {});
   const keyPayload = () => Object.fromEntries(KEY_FIELDS.map(([k, field]) => [field, keys[k].trim() || undefined]));
 
   function renderKeyStatus() {
@@ -632,7 +632,8 @@ export const UI_HTML = /* html */ `<!doctype html>
   // ===================== Provider order =====================
   const ALL_PROVIDERS = ["nvidia", "groq", "google", "openrouter", "openai"];
   const KEY_OF = { nvidia: "nvidia", groq: "groq", google: "gemini", openrouter: "openrouter", openai: "openai" };
-  const hasKey = (p) => !!(keys[KEY_OF[p]] || "").trim();
+  // A key typed in this browser OR one in the server's .env (server ids are "gemini"; the order uses "google").
+  const hasKey = (p) => !!(keys[KEY_OF[p]] || "").trim() || serverKeySet.has(KEY_OF[p]) || serverKeySet.has(p);
   let order = null;
   try {
     const saved = JSON.parse(store.get("baton.order") || "null");
@@ -1154,7 +1155,7 @@ export const UI_HTML = /* html */ `<!doctype html>
           else if (l.event === "plan" && m.indexOf("greeting removed") === 0) add("·", "dim", "Greeting removed before planning (saves tokens)");
           else if (l.event === "failover" && m.indexOf("time limit") >= 0) add("⏱", "bad", m.charAt(0).toUpperCase() + m.slice(1));
           else if (l.event === "failover" && m.indexOf("skipped:") === 0) add("↷", "dim", "Skipped " + (PROVIDER_LABEL[l.provider] || l.provider) + ": " + m.split(": ").slice(2).join(": "));
-          else if (l.event === "failover" && (m.indexOf("waiting ") === 0 || m.indexOf("pacing:") === 0)) add("⏱", "wait", (PROVIDER_LABEL[l.provider] || l.provider) + ": " + m);
+          else if (l.event === "failover" && (m.indexOf("waiting ") === 0 || m.indexOf("pacing:") === 0 || m.indexOf("All providers busy") === 0)) add("⏱", "wait", (PROVIDER_LABEL[l.provider] || l.provider) + ": " + m);
           else if (l.event === "failover" && (m.indexOf("cooling down") >= 0 || m.indexOf("backing off") >= 0)) add("⏱", "wait", m.charAt(0).toUpperCase() + m.slice(1));
           else if (l.event === "failover" && m.indexOf("circuit open") === 0) add("↷", "dim", (PROVIDER_LABEL[l.provider] || l.provider) + ": " + m.split(";").slice(0, 2).join(";"));
           else if (l.event === "failover" && m.indexOf("rejected, not saved") >= 0) add("✗", "bad", m.split("; passing")[0]);

@@ -11,6 +11,11 @@ import type { ProviderTarget } from "../types.js";
 const windowMs = () => Number(process.env.BATON_PACER_WINDOW_MS ?? 60_000);
 /** Output tokens to reserve for the reply (the window counts input + output). */
 export const outputReserve = () => Number(process.env.BATON_TPM_OUTPUT_RESERVE ?? 1500);
+/**
+ * maxPacingWaitMs: if staying under a tokens/minute cap would mean waiting longer than this and another
+ * provider is available, Baton skips this provider for the call and passes the baton instead (default 3s).
+ */
+export const maxPacingWaitMs = () => Number(process.env.BATON_MAX_PACING_WAIT_MS ?? 3000);
 /** Longest the pacer will wait; beyond this it lets the call go and failover handles a 429. */
 export const pacerMaxWaitMs = () => Number(process.env.BATON_PACER_MAX_WAIT_MS ?? 45_000);
 

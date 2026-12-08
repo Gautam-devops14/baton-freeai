@@ -166,6 +166,8 @@ export interface BatonWorkspace {
   /** Chat (conversation thread) this run belongs to. */
   chatId?: string;
   /** Set when the message was a question the planner answered directly (no build). */
+  /** Follow-up message is a pasted snippet unrelated to the project: answer in chat, change no files. */
+  standalone?: boolean;
   answer?: string;
   /** Live progress sink (not persisted). */
   emit?: (event: ProgressEvent) => void;
@@ -252,7 +254,7 @@ export interface OrchestrateResponse {
 
 export interface GatedResponse {
   status: "gated";
-  kind: "chit_chat" | "command";
+  kind: "chit_chat" | "command" | "clarify";
   match: string;
   response: string;
   historyId?: string;

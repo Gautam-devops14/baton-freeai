@@ -13,6 +13,8 @@ import { estimateTokens } from "../providers/client.js";
 import { attachBreakdown, log, logBusySkips, logModelSwaps, traceFor } from "./logging.js";
 
 /** We ask for 2-4 tasks (spec), but accept a 1-task plan rather than failing a small request. */
+const PROVIDER_LABELS: Record<string, string> = { groq: "Groq", google: "Gemini", gemini: "Gemini", nvidia: "NVIDIA", openrouter: "OpenRouter", openai: "OpenAI" };
+
 export const MIN_TASKS = 2;
 /**
  * No real file limit: a plan builds every file it needs. This is only a safety guard against a broken
@@ -72,6 +74,34 @@ export const HARNESS_CONTRACT = [
     "the archetype's harness files so the project is immediately runnable. Harness files count toward the plan; never skip them to save files.",
 ].join("\n");
 
+export const NEW_PROJECT_QUESTION =
+  "That sounds like a new, separate project. Start a new project, or add this to the current one? " +
+  "Click **New chat** to start it fresh, or reply \"add it to this project\" to build it here.";
+
+/** Names a pasted snippet declares (or, failing that, uses). */
+export function snippetNames(code: string): string[] {
+  const declared = [...code.matchAll(/\b(?:function\s*\*?\s*|def\s+|class\s+|(?:const|let|var)\s+)([A-Za-z_$][\w$]*)/g)].map((m) => m[1]);
+  if (declared.length) return [...new Set(declared)];
+  const KEYWORDS = new Set(["return", "if", "else", "for", "while", "function", "const", "let", "var", "true", "false", "null", "undefined", "this", "new", "def", "class", "import", "from", "print", "console", "log", "fix", "this"]);
+  return [...new Set([...code.matchAll(/\b([A-Za-z_$][\w$]{2,})\s*\(/g)].map((m) => m[1]).filter((n) => !KEYWORDS.has(n)))];
+}
+
+const CODE_SNIPPET = /\bfunction\b[^{]*\{|=>|\bdef\s+\w+\s*\(|\bclass\s+\w+|\b(?:const|let|var)\s+\w+\s*=|```/;
+const CODE_FILE = /\.(js|mjs|cjs|jsx|ts|tsx|py|html?|vue|svelte|java|go|rb|php|rs|kt|c|cc|cpp|h)$/i;
+
+/**
+ * A pasted code snippet that has nothing to do with the project: none of its names appear in the project's code files.
+ * Such messages are answered in chat and never change project files.
+ */
+export function isStandaloneSnippet(prompt: string, artifacts: Record<string, string>): boolean {
+  if (!CODE_SNIPPET.test(prompt)) return false;
+  const code = Object.entries(artifacts).filter(([p]) => CODE_FILE.test(p)).map(([, c]) => c).join("\n");
+  if (!code) return false;
+  const names = snippetNames(prompt);
+  if (!names.length) return false;
+  return !names.some((n) => new RegExp(`(^|[^\\w$])${n.replace(/\$/g, "\\$")}([^\\w$]|$)`).test(code));
+}
+
 export function buildPlannerMessages(ws: BatonWorkspace): ChatMessage[] {
   return [
     {
@@ -83,7 +113,14 @@ export function buildPlannerMessages(ws: BatonWorkspace): ChatMessage[] {
           'do it now, do NOT plan any files. Reply with ONLY {"answer": "<your reply>"}. Follow any requested format exactly ' +
           '(e.g. "yes or no only" -> {"answer": "Yes."}). Match the length to the question: short for simple questions, ' +
           'a full, clear explanation (Markdown allowed) when asked to explain code or concepts. ' +
-          'For follow-ups you can see the project files, so you can explain them.',
+          'For follow-ups you see the project\'s file list with short outlines only. If answering needs the full text of ' +
+          'specific project files (e.g. "why is my index.html black?"), reply ONLY {"needFiles": ["index.html"]} and Baton ' +
+          'sends them. A general question (e.g. "what is a closure?") needs no files: answer it directly.',
+        '- Pasted code: if the user pastes a snippet whose function/identifier names do not appear in the project, it is ' +
+          'STANDALONE. Reply {"answer": "..."} with the corrected code in a fenced block and a short explanation. Never ' +
+          'merge it into the project files.',
+        '- A follow-up that asks for a clearly DIFFERENT new project (e.g. a todo app inside a statistics dashboard chat) ' +
+          'must not edit the existing files: reply ONLY {"newProject": true}.',
         "- Only if the user asks you to create, build, write, fix or change something, plan files as described below.",
         "When planning, use the FEWEST files that do the job well, but EVERY file the product needs to actually work " +
           "(a simple page can be a single index.html with inline CSS and JS; a full app with a backend also needs its frontend pages). " +
@@ -91,7 +128,12 @@ export function buildPlannerMessages(ws: BatonWorkspace): ChatMessage[] {
         'For each task, list in "uses" the earlier files it must match (e.g. app.js uses index.html for element ids). ' +
           "Only those are sent to it in full, so keep the list short but complete.",
         TASK_TYPE_GUIDANCE[ws.taskType],
-        ...(ws.taskType === "code" ? [HARNESS_CONTRACT] : []),
+        // Follow-ups already have their archetype and harness: a one-line reminder instead of the full contract (~450 tokens).
+        ...(ws.taskType !== "code"
+          ? []
+          : Object.keys(ws.artifacts).length
+            ? [`Keep the project's archetype${ws.metadata?.archetype ? ` (${ws.metadata.archetype})` : ""} and its harness files (entry page/server, manifests) working.`]
+            : [HARNESS_CONTRACT]),
         "Every artifact must be a plain-text file (source code, HTML, CSS, JSON, Markdown, CSV, SVG...). " +
           "Never plan binary files such as .png, .jpg, .gif, .ico, .pdf, .zip or fonts: a text model cannot produce them. " +
           "Draw logos, icons and illustrations as SVG (a .svg file or inline <svg> in HTML).",
@@ -104,44 +146,77 @@ export function buildPlannerMessages(ws: BatonWorkspace): ChatMessage[] {
   ];
 }
 
-/** Planner input: the request, plus (for follow-ups) the earlier requests and the existing files. */
+/** Planner input: the request, plus (for follow-ups) the earlier requests and a compact view of the files. */
 export const MAX_PLANNER_FILE_CHARS = 16_000;
+/** Follow-up planner context: per-file outline size and total outline budget (full file text is never sent to step 0). */
+export const PLANNER_OUTLINE_CHARS = 200;
+export const PLANNER_OUTLINE_BUDGET = 1_200;
 
+/** Files whose outline goes to the planner (in budget order); the rest are listed by name only. */
 function existingFilesForPlanner(ws: BatonWorkspace): { included: string[]; listed: string[] } {
-  let budget = MAX_PLANNER_FILE_CHARS;
+  let budget = PLANNER_OUTLINE_BUDGET;
   const included: string[] = [];
   const listed: string[] = [];
   for (const [path, content] of Object.entries(ws.artifacts)) {
-    if (content.length <= budget) {
+    const size = outlineFile(path, content, PLANNER_OUTLINE_CHARS).length;
+    if (size <= budget) {
       included.push(path);
-      budget -= content.length;
+      budget -= size;
     } else listed.push(path);
   }
   return { included, listed };
 }
 
+const kb = (n: number) => (n < 1024 ? `${n} B` : `${(n / 1024).toFixed(1)} KB`);
+
 function plannerUserMessage(ws: BatonWorkspace): string {
   const files = Object.keys(ws.artifacts);
+  if (ws.standalone) {
+    return [
+      `Task type: ${ws.taskType}`,
+      "The user pasted code that is NOT part of their current project (none of its names appear in the project files). " +
+        'Treat it as standalone: reply ONLY {"answer": "..."} with the corrected code in a fenced block and a one-line explanation. ' +
+        "Do not plan files.",
+      `## Message\n${ws.userPrompt}`,
+    ].join("\n\n");
+  }
   if (!ws.conversation?.length && files.length === 0) {
     return `Task type: ${ws.taskType}\nObjective: ${ws.userPrompt}`;
   }
-  const { included, listed } = existingFilesForPlanner(ws);
+  const { included } = existingFilesForPlanner(ws);
   return [
     `Task type: ${ws.taskType}`,
     "This is a FOLLOW-UP to an existing project. If the new request asks for changes, change the existing files to satisfy it. " +
-      'If it is only a question (about the project or anything else), answer it with {"answer": "..."} and plan no files.',
-    `## Earlier requests (oldest first)\n${(ws.conversation ?? []).map((p, i) => `${i + 1}. ${p}`).join("\n")}`,
+      'If it is only a question, answer it with {"answer": "..."} and plan no files (use {"needFiles": [...]} if you must read a file first).',
+    `## Earlier requests (oldest first)\n${(ws.conversation ?? []).map((p, i) => `${i + 1}. ${p.slice(0, 200)}`).join("\n")}`,
     `## New request\n${ws.userPrompt}`,
-    `## Existing project files\n${files.map((f) => `- ${f}`).join("\n")}`,
-    included.length ? `## Current contents\n${included.map((f) => `=== ${f} ===\n${ws.artifacts[f]}`).join("\n")}` : "",
-    listed.length ? `## Outlines of the other files (full text omitted to save tokens)\n${listed.map((f) => `=== ${f} ===\n${outlineFile(f, ws.artifacts[f])}`).join("\n")}` : "",
+    `## Existing project files (outlines only; full text goes to the build step)\n${files
+      .map((f) => {
+        const head = `- ${f} (${kb(ws.artifacts[f].length)})`;
+        return included.includes(f) ? `${head}\n${outlineFile(f, ws.artifacts[f], PLANNER_OUTLINE_CHARS).replace(/^/gm, "    ")}` : head;
+      })
+      .join("\n")}`,
     "## Rules for follow-ups\n" +
       "- Plan ONLY the files that must change or be added for the new request (as few as possible, but all that are needed).\n" +
-      "- To change an existing file, use its exact existing path; it will be rewritten in full.\n" +
+      "- To change an existing file, use its exact existing path and list in \"uses\" the files it must stay consistent with.\n" +
       "- Keep the project's existing language, framework and structure.",
-  ]
-    .filter(Boolean)
-    .join("\n\n");
+  ].join("\n\n");
+}
+
+/** Second, answer-only call: the question plus the full text of the files the planner asked for. */
+export function buildFileAnswerMessages(ws: BatonWorkspace, paths: string[]): ChatMessage[] {
+  return [
+    {
+      role: "system",
+      content:
+        "You answer questions about the user's project. Use the files below. Reply with ONLY a JSON object " +
+        '{"answer": "<your reply, Markdown allowed>"}. Do not plan or rewrite files.',
+    },
+    {
+      role: "user",
+      content: `## Question\n${ws.userPrompt}\n\n${paths.map((p) => `=== ${p} ===\n${ws.artifacts[p]}`).join("\n")}`,
+    },
+  ];
 }
 
 /** Pull the first JSON object (or array) out of a reply, tolerating fences or stray prose. */
@@ -162,6 +237,10 @@ export interface ParsedPlan {
   tasks: BatonTask[];
   /** Set when the message was a question: the reply, and no tasks. */
   answer?: string;
+  /** Question about specific project files: send these to a second, answer-only call. */
+  needFiles?: string[];
+  /** The follow-up asks for a different project: don't touch the current one. */
+  newProject?: boolean;
   /** Files the planner listed beyond the safety guard (not built). */
   dropped?: string[];
 }
@@ -183,6 +262,11 @@ export function parsePlan(text: string): ParsedPlan {
   // A question gets an answer, not a build.
   const answer = typeof data.answer === "string" ? data.answer.trim() : "";
   if (answer && !(rawTasks && rawTasks.length)) return { metadata: {}, tasks: [], answer };
+  if (data.newProject === true && !(rawTasks && rawTasks.length)) return { metadata: {}, tasks: [], newProject: true };
+  const need = data.needFiles ?? data.need_files;
+  if (Array.isArray(need) && !(rawTasks && rawTasks.length)) {
+    return { metadata: {}, tasks: [], needFiles: need.filter((p): p is string => typeof p === "string") };
+  }
   if (!rawTasks) throw new Error("planner reply has no tasks array");
   const seen = new Set<string>();
   const tasks: BatonTask[] = [];
@@ -357,10 +441,10 @@ export async function planWorkspace(ws: BatonWorkspace, allTargets: ProviderTarg
       step: 0,
       kind: "plan",
       manifest: [...included, ...listed],
-      files: [
-        ...included.map((p) => contextFile(ws, p)),
-        ...listed.map((p) => ({ ...contextFile(ws, p), mode: "outline" as const, tokens: estimateTokens(outlineFile(p, ws.artifacts[p])) })),
-      ],
+      // Step 0 never gets full file text: outlines (within the budget) or just the file name.
+      files: ws.standalone
+        ? []
+        : included.map((p) => ({ ...contextFile(ws, p), mode: "outline" as const, tokens: estimateTokens(outlineFile(p, ws.artifacts[p], PLANNER_OUTLINE_CHARS)) })),
     },
     messages,
   );
@@ -389,12 +473,43 @@ export async function planWorkspace(ws: BatonWorkspace, allTargets: ProviderTarg
           jsonMode: true,
           temperature: 0.1,
           retryOverloaded: i === list.length - 1, // nobody left to hand off to: worth a short wait
+          passOnPacing: i < list.length - 1, // a long tokens/min wait: hand off to the next planner instead
           ...traceFor(ws, 0),
           deadlineAt,
         });
         logModelSwaps(ws, 0, target.provider, result.skippedModels);
         const plan = parsePlan(result.content);
         attachBreakdown(ws, 0, result.model, { understanding: result.usage.totalTokens });
+        if (plan.newProject) {
+          ws.answer = NEW_PROJECT_QUESTION;
+          log(ws, 0, "plan", { ...target, model: result.model }, "Asked for a different project: left the current project unchanged", result.usage);
+          return true;
+        }
+        if (plan.needFiles) {
+          const paths = plan.needFiles.filter((p) => ws.artifacts[p] !== undefined).slice(0, 3);
+          log(ws, 0, "plan", { ...target, model: result.model }, `Question about ${paths.join(", ") || "the project"}: reading ${paths.length ? "those files" : "nothing"} to answer`, result.usage);
+          const second = await chatCompletion({ ...target, model: result.model, fallbackModels: [] }, buildFileAnswerMessages(ws, paths), {
+            jsonMode: true,
+            temperature: 0.2,
+            ...traceFor(ws, 0),
+            deadlineAt,
+          });
+          let text = second.content.trim();
+          try {
+            const parsed = parsePlan(text);
+            if (parsed.answer !== undefined) text = parsed.answer;
+          } catch {
+            /* plain-text answer */
+          }
+          ws.answer = text;
+          log(ws, 0, "plan", { ...target, model: second.model }, "Answered the question from the project files", second.usage);
+          return true;
+        }
+        if (ws.standalone && plan.tasks.length) {
+          ws.answer = "That code isn't part of your current project, so I left the project unchanged. Paste it again with \"fix this\" for a standalone answer, or say \"add it to my project\".";
+          log(ws, 0, "plan", { ...target, model: result.model }, "Pasted code is standalone: ignored the planned file changes", result.usage);
+          return true;
+        }
         if (plan.answer !== undefined) {
           ws.answer = plan.answer;
           log(ws, 0, "plan", { ...target, model: result.model }, "Answered the question directly (no files needed)", result.usage);
@@ -431,7 +546,9 @@ export async function planWorkspace(ws: BatonWorkspace, allTargets: ProviderTarg
             ...target,
             model: result?.model ?? (err instanceof ProviderError ? err.model ?? err.skippedModels.at(-1)?.model : undefined) ?? target.model,
           },
-          next ? `${reason}; passing planning to ${next.provider}` : `${reason}; no planners left`,
+          next && err instanceof ProviderError && err.pacingWaitMs !== undefined
+            ? `${target.provider} busy for ${Math.ceil(err.pacingWaitMs / 1000)}s → passed to ${PROVIDER_LABELS[next.provider] ?? next.provider}`
+            : next ? `${reason}; passing planning to ${next.provider}` : `${reason}; no planners left`,
           result?.usage,
         );
       }

@@ -5,7 +5,7 @@ import { circuitAllows, recordFailure, recordSuccess, releaseProbe } from "./cir
 import type { CallTrace, ChatMessage, ProviderTarget, TokenUsage } from "../types.js";
 import { listModels, rankModels } from "./discovery.js";
 import { rememberCall } from "./trace.js";
-import { outputReserve, pacerMaxWaitMs, pacerWait, recordTokens, tpmLimit } from "./pacer.js";
+import { maxPacingWaitMs, outputReserve, pacerMaxWaitMs, pacerWait, recordTokens, tpmLimit } from "./pacer.js";
 import {
   clearProviderBusy,
   getDiscoveredModel,
@@ -86,10 +86,13 @@ export class ProviderError extends Error {
   accountLevel?: boolean;
   /** Set when the provider was skipped instantly because its circuit breaker is open (no request sent). */
   circuitOpen?: string;
+  /** Set when the provider was skipped because pacing under its tokens/minute cap would take this long (no request sent). */
+  pacingWaitMs?: number;
 
   /** Short human-readable reason used in execution logs. */
   get reason(): string {
     if (this.circuitOpen) return this.circuitOpen;
+    if (this.pacingWaitMs !== undefined) return `busy for ${Math.ceil(this.pacingWaitMs / 1000)}s (tokens/min pacing)`;
     const base = this.baseReason();
     const showDetail = this.detail && ["client", "model_unavailable", "auth", "bad_response", "server", "timeout"].includes(this.kind);
     return showDetail ? `${base}: ${this.detail}` : base;
@@ -132,6 +135,11 @@ export interface ChatOptions {
    * waterfall: with another provider available, switching beats waiting.
    */
   retryOverloaded?: boolean;
+  /**
+   * Skip this provider (instead of waiting) when tokens/minute pacing would wait longer than maxPacingWaitMs.
+   * The relay and planner set this whenever another provider comes after this one in the order.
+   */
+  passOnPacing?: boolean;
   /** Called for every provider HTTP call (start and end) — for live progress and the debug view. */
   onTrace?: (t: CallTrace) => void;
   /** Run/step the calls belong to, copied into each trace. */
@@ -160,6 +168,7 @@ function withHistory(err: ProviderError, skipped: SkippedModel[]): ProviderError
   const e = new ProviderError(err.message, err.kind, err.status, err.retryAfterMs, skipped, err.detail);
   e.model = err.model;
   e.accountLevel = err.accountLevel;
+  e.pacingWaitMs = err.pacingWaitMs;
   return e;
 }
 
@@ -291,7 +300,7 @@ const KIND_PRIORITY: ProviderErrorKind[] = ["rate_limit", "overloaded", "timeout
  */
 /** Errors that count toward tripping a provider's circuit: 429, 503/overload, timeouts (not our own step deadline). */
 const countsForCircuit = (e: ProviderError) =>
-  !e.circuitOpen && e.detail !== "step time limit reached" &&
+  !e.circuitOpen && e.pacingWaitMs === undefined && e.detail !== "step time limit reached" &&
   (e.kind === "rate_limit" || e.kind === "overloaded" || e.kind === "timeout" || (e.kind === "server" && e.status === 503));
 
 /**
@@ -445,8 +454,23 @@ async function requestOnce(
   if (limit) {
     const needed = estimateTokens(messages.map((m) => m.content).join("\n")) + outputReserve();
     const wait = pacerWait(target, model, needed);
+    // Another provider is available (this isn't the last one in the order): pass the baton instead of waiting.
+    if (wait > maxPacingWaitMs() && opts.passOnPacing === true) {
+      const e = new ProviderError(`${target.provider} busy: pacing would wait ${(wait / 1000).toFixed(1)}s`, "rate_limit", 429, wait);
+      e.pacingWaitMs = wait;
+      e.accountLevel = true; // skip the whole provider for this call, no request sent
+      e.model = model;
+      throw e;
+    }
     if (wait > 0 && wait <= pacerMaxWaitMs()) {
-      opts.onWait?.(wait, `pacing: waiting ${(wait / 1000).toFixed(1)}s to stay under ${target.provider}'s ${limit.toLocaleString("en-US")} tokens/min for ${model}`, target.provider, model);
+      opts.onWait?.(
+        wait,
+        wait > maxPacingWaitMs()
+          ? `All providers busy, retrying in ${Math.ceil(wait / 1000)}s (${target.provider}'s ${limit.toLocaleString("en-US")} tokens/min for ${model})`
+          : `pacing: waiting ${(wait / 1000).toFixed(1)}s to stay under ${target.provider}'s ${limit.toLocaleString("en-US")} tokens/min for ${model}`,
+        target.provider,
+        model,
+      );
       await sleepUnlessCancelled(wait, opts.signal);
     }
   }

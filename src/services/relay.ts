@@ -4,6 +4,7 @@
 
 import { evaluateArtifact } from "./evaluator.js";
 import { mediaRule } from "./media.js";
+import { enforceClientWebContract } from "./webContract.js";
 import { ANIMATION_CANVAS_RULES, ANIMATION_CONTRACT, ANIMATION_RECORDER_JS } from "./templates/animation.js";
 import { chatCompletion, isCancelled, isTransient, ProviderError, sleepUnlessCancelled, stepDeadlineMs } from "../providers/client.js";
 import type { BatonTask, BatonWorkspace, ChatMessage, ProviderTarget } from "../types.js";
@@ -278,6 +279,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
       try {
         const result = await chatCompletion(target, messages, {
           retryOverloaded: isLast, // last resort: a short wait beats failing the task
+          passOnPacing: !isLast, // a long tokens/min wait: hand off to the next provider instead
           ...traceFor(ws, task.id),
           deadlineAt,
         });
@@ -394,6 +396,8 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
           step: task.id,
         };
         log(ws, task.id, "execute", { ...target, model: servedBy }, `Generated ${task.targetArtifact} successfully${note}`, result.usage);
+        const patched = enforceClientWebContract(ws);
+        if (patched.length) log(ws, task.id, "execute", { provider: "baton", model: "validator" }, `patched index.html to meet the CLIENT_WEB contract (0 tokens): ${patched.join("; ")}`);
         return undefined;
       } catch (err) {
         if (isCancelled(err)) throw err; // Stop pressed: not a provider failure
@@ -409,7 +413,7 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
         // A rate limit that resets within seconds (e.g. Groq "try again in 2s") is cheaper to wait out
         // than a detour through slower, less reliable providers.
         const shortWait =
-          mayWaitShort && pe.kind === "rate_limit" && pe.retryAfterMs !== undefined && pe.retryAfterMs <= shortRateWaitMs() && busyUntilFor(target) === undefined && fits(pe.retryAfterMs + 1000)
+          mayWaitShort && pe.kind === "rate_limit" && pe.pacingWaitMs === undefined && pe.retryAfterMs !== undefined && pe.retryAfterMs <= shortRateWaitMs() && busyUntilFor(target) === undefined && fits(pe.retryAfterMs + 1000)
             ? pe.retryAfterMs + 250
             : undefined;
         log(
@@ -419,7 +423,9 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
           { ...target, model: pe.model ?? pe.skippedModels.at(-1)?.model ?? target.model },
           shortWait !== undefined
             ? `${pe.reason}; waiting ${(shortWait / 1000).toFixed(1)}s for ${target.provider}'s rate limit to reset, then retrying`
-            : nextLabel ? `${pe.reason}; passing baton to ${nextLabel}` : `${pe.reason}; no providers left for ${task.targetArtifact}`,
+            : pe.pacingWaitMs !== undefined && nextLabel
+              ? `${target.provider} busy for ${Math.ceil(pe.pacingWaitMs / 1000)}s → passed to ${nextLabel}`
+              : nextLabel ? `${pe.reason}; passing baton to ${nextLabel}` : `${pe.reason}; no providers left for ${task.targetArtifact}`,
         );
         return { pe, at: now(), shortWait };
       }

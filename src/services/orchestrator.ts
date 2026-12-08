@@ -14,12 +14,12 @@ import type {
   ProviderTarget,
   TaskType,
 } from "../types.js";
-import { gate, stripGreeting } from "./gate.js";
+import { clarify, gate, stripGreeting } from "./gate.js";
 import { isCancelled } from "../providers/client.js";
 import { originsFromLogs } from "./context.js";
 import { CLIENT_RUN_ID_RE, progressEmitter } from "./progress.js";
 import { log, sumBreakdown, sumUsage } from "./logging.js";
-import { planWorkspace } from "./planner.js";
+import { isStandaloneSnippet, planWorkspace } from "./planner.js";
 import { runRelay } from "./relay.js";
 import type { HistoryRecord, HistoryStore } from "./history.js";
 import type { WorkspaceStore } from "./storage.js";
@@ -163,7 +163,11 @@ export async function orchestrate(
   const runId = () => `run_${Date.now()}_${randomBytes(6).toString("hex")}`;
 
   // Stage 1 — zero-token gate, before any state or network.
-  const gated = req.resumeFrom ? null : gate(req.userPrompt);
+  // A 1-2 word message that names nothing to build ("statos") is answered with a question, not a planned project.
+  const unclear = req.resumeFrom || req.continueFrom ? undefined : clarify(req.userPrompt);
+  const gated: GatedResponse | null = req.resumeFrom
+    ? null
+    : gate(req.userPrompt, { providers: keyed }) ?? (unclear ? { status: "gated", kind: "clarify", match: req.userPrompt.trim(), response: unclear } : null);
   if (gated) {
     const historyId = await record({ id: runId(), status: "gated", message: gated.response });
     emit?.({ type: "done", status: "gated", historyId, message: gated.response });
@@ -241,6 +245,10 @@ export async function orchestrate(
   emit?.({ type: "start", runId: ws.workspaceId, chatId, followUpOf: parent?.id });
   if (ws.userPrompt !== req.userPrompt.trim() && !resuming) {
     log(ws, 0, "plan", { provider: "baton", model: "gate" }, `greeting removed before planning: "${ws.userPrompt.slice(0, 80)}"`);
+  }
+  if (parent && !resuming && isStandaloneSnippet(ws.userPrompt, ws.artifacts)) {
+    ws.standalone = true;
+    log(ws, 0, "plan", { provider: "baton", model: "gate" }, "pasted code doesn't match any project file: answering it on its own, project unchanged");
   }
   const before = new Set(Object.keys(ws.artifacts));
   // Files finished in an earlier (stopped) run count as that run's work, not this one's.

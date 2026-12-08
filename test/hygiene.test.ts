@@ -55,7 +55,7 @@ test("a broken file is retried once with the problem spelled out; the bad reply 
     return new Response(JSON.stringify({ choices: [{ message: { content } }], usage: { prompt_tokens: 50, completion_tokens: 20, total_tokens: 70 } }));
   });
   const app = buildServer({ history: new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-hy-"))), store: new InMemoryWorkspaceStore() });
-  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "data", keys: { groqApiKey: "g" } } })).json();
+  const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build data", keys: { groqApiKey: "g" } } })).json();
   assert.equal(out.status, "success");
   assert.equal(out.artifacts["data.json"], '{"products": [1, 2]}\n');
   assert.ok(out.executionLogs.some((l: any) => l.message === "file check failed for data.json (invalid JSON); asking again"));

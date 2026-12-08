@@ -72,7 +72,7 @@ test("small files are still rewritten in full (edit blocks wouldn't save much)",
     return reply("```js\nconst a = " + phase + ";\n```");
   });
   const app = buildServer({ history: new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-ed2-"))), store: new InMemoryWorkspaceStore() });
-  const first = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "x", keys: { groqApiKey: "g" } } })).json();
+  const first = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build x", keys: { groqApiKey: "g" } } })).json();
   phase = 2;
   const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "change", keys: { groqApiKey: "g" }, continueFrom: first.historyId } })).json();
   assert.equal(out.artifacts["a.js"], "const a = 2;\n");
