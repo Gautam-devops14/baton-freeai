@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { buildServer } from "../src/index.js";
 import { calls, completion, installFetch, rateLimited } from "./helpers.js";
-const OK = "{\"ok\": true}"; // valid in every file type the fake plans (json, js, html)
+const OK = "{}"; // valid in every file type the fake plans (json, js, html)
 
 const KEYS = { groqApiKey: "gsk_test", geminiApiKey: "AIza_test" };
 const PLAN = JSON.stringify({
@@ -273,7 +273,7 @@ test("OpenAI target: last in the waterfall, model fallback list, no temperature 
 test("OpenAI only used after Groq and Gemini both fail", async () => {
   installFetch(({ url, body }) => {
     if (isGemini(url) && isPlanner(body)) return completion(PLAN);
-    if (isOpenAI(url)) return completion("{\"from\": \"openai\"}");
+    if (isOpenAI(url)) return completion("[\"openai\"]");
     return rateLimited(); // Groq and Gemini execution both rate limited
   });
   const out = (await buildServer().inject({
@@ -287,7 +287,7 @@ test("OpenAI only used after Groq and Gemini both fail", async () => {
     "failover:groq", "failover:google", "execute:openai",
   ]);
   assert.ok(out.executionLogs.some((l: any) => l.step === 1 && l.provider === "google" && /passing baton to OpenAI/.test(l.message)));
-  assert.equal(out.artifacts["package.json"], "{\"from\": \"openai\"}\n");
+  assert.equal(out.artifacts["package.json"], "[\"openai\"]\n");
 });
 
 test("OpenAI key alone is enough to run", async () => {

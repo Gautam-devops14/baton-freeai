@@ -24,6 +24,7 @@ import { log, sumBreakdown, sumUsage } from "./logging.js";
 import { askClarifyingQuestion, coreDecisions, isStandaloneSnippet, planWorkspace } from "./planner.js";
 import { linkedToProject } from "./relevance.js";
 import { runRelay } from "./relay.js";
+import { checkProject, mergeChecks, type FileProblem, type ProjectCheck } from "./projectCheck.js";
 import type { HistoryRecord, HistoryStore } from "./history.js";
 import type { WorkspaceStore } from "./storage.js";
 
@@ -277,6 +278,8 @@ export async function orchestrate(
     log(ws, 0, "plan", { provider: "baton", model: "gate" }, "pasted code doesn't match any project file: answering it on its own, project unchanged");
   }
   const before = new Set(Object.keys(ws.artifacts));
+  let check: ProjectCheck | undefined;
+  const repaired = new Set<string>();
   // Files finished in an earlier (stopped) run count as that run's work, not this one's.
   const doneBefore = new Set(ws.tasks.filter((t) => t.status === "completed").map((t) => t.id));
   /** Fields every record of this run shares. */
@@ -345,6 +348,13 @@ export async function orchestrate(
     // Stage 3 — relay execution with failover.
     const allDone = await runRelay(ws, { targets: targets.relay });
     const completed = ws.tasks.filter((t) => t.status === "completed");
+    // Stage 3b — project check: do the files work together? A failed check is never reported as plain success.
+    if (allDone && ws.taskType === "code" && process.env.BATON_PROJECT_CHECK !== "0") {
+      check = await evaluateProject(targets.relay);
+      if (!check.ok) {
+        return await finishBuild("partial", `All ${ws.tasks.length} files built, but the project check found problems: ${check.summary}`);
+      }
+    }
     const status = allDone ? "success" : completed.length > 0 ? "partial" : "failed";
     return await finishBuild(status, status === "success" ? undefined : failureMessage(ws));
   } catch (err) {
@@ -396,6 +406,51 @@ export async function orchestrate(
     return `${head} ${list.map((f) => `${label(f.provider)}: ${userReason(label(f.provider), f.kind, f.readyAt !== undefined ? f.readyAt - Date.now() : undefined)}`).join("; ")}.`;
   }
 
+  /**
+   * Deterministic project check (no model call). Problems it can't fix itself go back to the model as targeted
+   * repair steps (at most BATON_REPAIR_FILES files, default 5), then the project is checked again.
+   */
+  async function evaluateProject(relayTargets: ProviderTarget[]): Promise<ProjectCheck> {
+    const step = ws.tasks.length + 1;
+    const who = { provider: "baton", model: "project-check" };
+    const opts = { registry: process.env.BATON_REGISTRY_CHECK === "0" ? null : undefined };
+    const snapshot = { ...ws.artifacts };
+    const first = await checkProject(ws.artifacts, opts);
+    for (const f of first.fixes) log(ws, step, "execute", who, `Project check fixed: ${f}`);
+    log(ws, step, first.ok ? "complete" : "failover", who, `Project check: ${first.summary}`);
+    let result = first;
+    if (!first.ok && first.problems.length) {
+      const byFile = new Map<string, FileProblem[]>();
+      for (const p of first.problems) byFile.set(p.file, [...(byFile.get(p.file) ?? []), p]);
+      const max = Number(process.env.BATON_REPAIR_FILES ?? 5);
+      const files = [...byFile.keys()].slice(0, max);
+      const keep = ws.tasks.length;
+      let id = Math.max(0, ...ws.tasks.map((t) => t.id)) + 1;
+      for (const file of files) {
+        const ps = byFile.get(file)!;
+        const create = ps.some((p) => p.create) && ws.artifacts[file] === undefined;
+        const what = ps.map((p) => p.problem).join("; ").slice(0, 1200);
+        ws.tasks.push({
+          id: id++,
+          title: `${create ? "Create" : "Fix"} ${file}: ${what}`,
+          targetArtifact: file,
+          status: "pending",
+          uses: [...new Set(ps.flatMap((p) => p.uses ?? []))].filter((u) => u !== file && ws.artifacts[u] !== undefined),
+        });
+      }
+      log(ws, step, "plan", who, `Sending ${files.length} file(s) back to fix: ${files.join(", ")}`);
+      await runRelay(ws, { targets: relayTargets });
+      for (const t of ws.tasks.slice(keep)) if (t.status === "completed") repaired.add(t.targetArtifact);
+      ws.tasks.splice(keep); // repair steps aren't part of the plan (summary counts and resume stay as planned)
+      const second = await checkProject(ws.artifacts, opts);
+      for (const f of second.fixes) log(ws, step, "execute", who, `Project check fixed: ${f}`);
+      result = mergeChecks(first, second);
+      log(ws, step, result.ok ? "complete" : "failover", who, `Project check after repairs: ${result.summary}`);
+    }
+    for (const [p, c] of Object.entries(ws.artifacts)) if (snapshot[p] !== c) repaired.add(p);
+    return result;
+  }
+
   async function finishBuild(status: OrchestrateResponse["status"], message?: string): Promise<OrchestrateResponse> {
     const completed = ws.tasks.filter((t) => t.status === "completed");
     log(
@@ -416,10 +471,14 @@ export async function orchestrate(
     };
     const usage = sumUsage(ws.executionLogs);
     const builtNow = completed.filter((t) => !doneBefore.has(t.id)).map((t) => t.targetArtifact);
+    const touched = [...new Set([...builtNow, ...repaired])];
+    const removed = [...before].filter((p) => ws.artifacts[p] === undefined);
     const changes = {
-      modified: builtNow.filter((p) => before.has(p)),
-      added: builtNow.filter((p) => !before.has(p)),
+      modified: touched.filter((p) => before.has(p) && ws.artifacts[p] !== undefined),
+      added: [...new Set([...touched, ...Object.keys(ws.artifacts)])].filter((p) => !before.has(p) && ws.artifacts[p] !== undefined),
+      ...(removed.length ? { removed } : {}),
     };
+    const runCheck = check ? { ok: check.ok, summary: check.summary, items: check.items, fixes: check.fixes } : undefined;
     const historyId = await record({
       id: ws.workspaceId,
       status,
@@ -427,12 +486,13 @@ export async function orchestrate(
       summary,
       usage,
       changes,
+      ...(runCheck ? { check: runCheck } : {}),
       ...runFields(),
       executionLogs: ws.executionLogs,
       artifacts: ws.artifacts,
     });
 
-    emit?.({ type: "done", status, historyId, message });
+    emit?.({ type: "done", status, historyId, message, ...(runCheck ? { check: runCheck } : {}) });
     return {
       status,
       ...(message ? { message } : {}),
@@ -445,6 +505,7 @@ export async function orchestrate(
       usage,
       parentId: ws.parentId,
       changes,
+      ...(runCheck ? { check: runCheck } : {}),
       contexts: ws.contexts,
       artifactOrigins: ws.artifactOrigins,
       chatId: ws.chatId,

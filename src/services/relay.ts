@@ -48,6 +48,9 @@ const ROLE_BY_TYPE: Record<BatonWorkspace["taskType"], string> = {
 const editMinChars = () => Number(process.env.BATON_EDIT_MIN_CHARS ?? 1500);
 
 /** Should this step ask for edit blocks (only what changes) rather than the whole file? */
+/** Files that are mostly data (seed SQL, CSV, JSON fixtures): slow to write, so they get a longer step limit. */
+export const isDataFile = (p: string) => /\.(csv|tsv)$/i.test(p) || (/\.(sql|json)$/i.test(p) && /seed|data|fixture|sample|mock/i.test(p));
+
 export function useEditMode(ws: BatonWorkspace, task: BatonTask): boolean {
   const current = ws.artifacts[task.targetArtifact];
   return process.env.BATON_EDIT_MODE !== "off" && current !== undefined && current.length >= editMinChars();
@@ -253,7 +256,8 @@ export async function runRelay(ws: BatonWorkspace, opts: RelayOptions): Promise<
       }
     }
     // Hard limit for this milestone across every provider, retry and wait (0 = no limit).
-    const limitMs = stepDeadlineMs();
+    // Big data files (seed.sql, CSV, fixtures) take longer to write: 3x the step time limit.
+    const limitMs = stepDeadlineMs() * (isDataFile(task.targetArtifact) ? 3 : 1);
     const deadlineAt = limitMs > 0 ? Date.now() + limitMs : undefined;
     const fits = (ms: number) => deadlineAt === undefined || Date.now() + ms < deadlineAt;
     let deadlineLogged = false;

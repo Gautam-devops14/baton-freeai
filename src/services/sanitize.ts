@@ -1,3 +1,5 @@
+import { stripHeaderLeak } from "./syntax.js";
+
 // Code-fence hygiene (spec §5, guardrail 2): turn a model's reply into a clean
 // file, and check the result so a broken file can be retried.
 
@@ -88,6 +90,8 @@ export function extractArtifactBody(raw: string, targetArtifact = ""): string {
     if (!fenced) text = trimProse(text);
     text = trimToContent(text, targetArtifact);
   }
+  // A leaked "server.js" / "// File: server.js" / "```js" first line is never part of the file.
+  if (targetArtifact) text = stripHeaderLeak(targetArtifact, text);
   return text.replace(/\s+$/, "") + "\n";
 }
 
@@ -129,7 +133,8 @@ export function checkArtifact(path: string, content: string): string | undefined
   if (CODE_EXT.includes(e)) {
     const first = text.split("\n")[0].trim();
     if (LEAD_PROSE.test(first) && !/[{};=<>()]/.test(first)) return "starts with explanation text, not code";
-    if (["js", "jsx", "ts", "tsx", "mjs", "cjs", "css", "scss", "less", "java", "kt", "rs", "go", "php"].includes(e)) {
+    // .js/.mjs/.cjs get a real parse (syntax.ts); the brace count stays for the types we don't parse.
+    if (["jsx", "ts", "tsx", "css", "scss", "less", "java", "kt", "rs", "go", "php"].includes(e)) {
       const code = stripStringsAndComments(text);
       const open = (code.match(/\{/g) ?? []).length;
       const close = (code.match(/\}/g) ?? []).length;

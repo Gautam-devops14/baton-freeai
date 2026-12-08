@@ -210,7 +210,7 @@ export type ProgressEvent =
   /** Live countdown while Baton backs off before retrying every provider. */
   | { type: "wait"; step: number; secondsLeft: number; label: string }
   | { type: "plan"; tasks: Array<{ id: number; targetArtifact: string; title: string }> }
-  | { type: "done"; status: string; historyId?: string; message?: string };
+  | { type: "done"; status: string; historyId?: string; message?: string; check?: RunCheck };
 
 export interface OrchestrateRequest {
   userPrompt: string;
@@ -228,6 +228,16 @@ export interface OrchestrateRequest {
   resumeFrom?: string;
 }
 
+/** Result of the project-level check that runs after a code build. */
+export interface RunCheck {
+  ok: boolean;
+  /** e.g. "✅ files parse, ✅ installs, ❌ 2 import mismatches (fixed)" */
+  summary: string;
+  items: Array<{ id: string; label: string; status: "pass" | "fail" | "fixed" | "warn" | "skipped"; details: string[]; count?: number }>;
+  /** Fixes Baton applied itself, without a model call. */
+  fixes?: string[];
+}
+
 export interface OrchestrateResponse {
   /** "answered": the message was a question; see `answer`. No files were built. */
   /** "stopped": the user pressed Stop; files finished before that are kept. */
@@ -241,7 +251,9 @@ export interface OrchestrateResponse {
   /** Set when this run continued an earlier one. */
   parentId?: string;
   /** Files changed vs. added by this run (follow-ups); for new projects everything is "added". */
-  changes?: { modified: string[]; added: string[] };
+  changes?: { modified: string[]; added: string[]; removed?: string[] };
+  /** Project check after the build (parse, imports, deps, DB, smoke test). A failed check is never "success". */
+  check?: RunCheck;
   contexts?: StepContext[];
   artifactOrigins?: Record<string, ArtifactOrigin>;
   chatId?: string;

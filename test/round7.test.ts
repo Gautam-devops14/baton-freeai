@@ -221,7 +221,7 @@ test("each step records what it was given: files with who wrote them, decisions,
     n++;
     const forAppJs = body.messages[1].content.includes("Produce the full contents of `app.js`");
     if (host(url).includes("nvidia") && forAppJs) return new Response("{}", { status: 429 }); // every NVIDIA model limited for app.js
-    return reply(`content ${n}`);
+    return reply(`var c${n} = 1;`);
   });
   const out = (await withEnv({ BATON_RELAY_ORDER: "nvidia,groq" }, () => server().inject({
     method: "POST", url: "/api/orchestrate", payload: { userPrompt: "Student marks app", keys: { nvidiaApiKey: "n", groqApiKey: "g" } },

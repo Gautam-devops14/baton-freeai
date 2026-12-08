@@ -1,3 +1,4 @@
+import { evaluateArtifact } from "../src/services/evaluator.js";
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
@@ -39,7 +40,9 @@ test("checkArtifact flags clearly broken files and accepts good ones", () => {
   assert.equal(checkArtifact("index.html", "<div>a fragment is fine</div>"), undefined);
   assert.equal(checkArtifact("app.js", "```js\nconst a = 1;\n```"), "leftover code fence");
   assert.equal(checkArtifact("app.js", "Here is your code\nconst a = 1;"), "starts with explanation text, not code");
-  assert.match(checkArtifact("app.js", "function a() {\n  if (x) {\n    run();\n")!, /unbalanced braces \(2 unclosed/);
+  // .js gets a real parse (evaluateArtifact); the brace heuristic remains for types acorn doesn't parse.
+  assert.match(checkArtifact("app.ts", "function a() {\n  if (x) {\n    run();\n")!, /unbalanced braces \(2 unclosed/);
+  assert.match(evaluateArtifact("app.js", "function a() {\n  if (x) {\n    run();\n")!, /JavaScript syntax error: Unexpected token at line 4/);
   assert.equal(checkArtifact("app.js", 'const s = "{{{"; // {\nfunction a() { return `${x}`; }'), undefined, "braces in strings/comments don't count");
   assert.equal(checkArtifact("README.md", "anything"), undefined);
 });

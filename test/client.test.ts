@@ -2,7 +2,7 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import { chatCompletion, ProviderError } from "../src/providers/client.js";
 import { calls, completion, installFetch, rateLimited } from "./helpers.js";
-const OK = "{\"ok\": true}"; // valid in every file type the fake plans (json, js, html)
+const OK = "{}"; // valid in every file type the fake plans (json, js, html)
 
 const target = { provider: "groq", model: "m", baseUrl: "https://example.test/v1/", apiKey: "k" };
 

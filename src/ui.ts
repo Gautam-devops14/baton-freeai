@@ -996,13 +996,19 @@ export const UI_HTML = /* html */ `<!doctype html>
       body.append(el("div", { className: "errbox", textContent: rec.message || "Something went wrong." }));
     } else {
       let summary = "";
-      if (rec.parentId && ch) summary = [ch.modified.length ? "Changed " + ch.modified.join(", ") : "", ch.added.length ? "Added " + ch.added.join(", ") : ""].filter(Boolean).join(" · ") || "No files changed";
+      if (rec.parentId && ch) summary = [ch.modified.length ? "Changed " + ch.modified.join(", ") : "", ch.added.length ? "Added " + ch.added.join(", ") : "", ch.removed && ch.removed.length ? "Removed " + ch.removed.join(", ") : ""].filter(Boolean).join(" · ") || "No files changed";
       else if (rec.summary) summary = "Built " + rec.summary.completedTasks + " of " + rec.summary.totalTasks + " file" + (rec.summary.totalTasks === 1 ? "" : "s");
       body.append(el("div", { className: "summary-line", textContent: summary }));
+      // Project check: does the project actually install, start and hang together?
+      if (rec.check) body.append(el("div", { className: "summary-line", style: "font-size:13px", textContent: "Project check: " + rec.check.summary }));
       if (rec.status === "stopped") body.append(el("div", { className: "warnbox", textContent: "Stopped by you. Files finished before that are kept." }));
       // Failed and partly-built runs always say why.
       if (rec.status === "failed") body.append(el("div", { className: "errbox", textContent: rec.message || "No file could be built. Open the run details for the log." }));
-      if (rec.status === "partial" && rec.message) body.append(el("div", { className: "warnbox", textContent: rec.message }));
+      if (rec.status === "partial" && rec.check && !rec.check.ok) {
+        const bad = rec.check.items.filter((i) => i.status === "fail");
+        body.append(el("div", { className: "warnbox" }, el("div", { textContent: "All files were built, but the project does not work yet:" }),
+          el("ul", { style: "margin:4px 0 0 18px" }, ...bad.flatMap((i) => i.details.slice(0, 4).map((d) => el("li", { textContent: d }))))));
+      } else if (rec.status === "partial" && rec.message) body.append(el("div", { className: "warnbox", textContent: rec.message }));
       const warns = (rec.executionLogs || []).filter((l) => l.event === "execute" && l.message.indexOf("(warning:") > 0);
       if (warns.length) body.append(el("div", { className: "warnbox", textContent: warns.map((l) => l.message.replace("Generated ", "").replace(" successfully", "")).join(" · ") }));
     }
@@ -1380,6 +1386,13 @@ export const UI_HTML = /* html */ `<!doctype html>
       ["Tokens", u ? fmt(u.totalTokens) + " (" + fmt(u.promptTokens) + " in, " + fmt(u.completionTokens) + " out)" : ""], ["Files", Object.keys(rec.artifacts || {}).length],
     ])));
     if (rec.message && (rec.status === "error" || rec.status === "failed" || rec.status === "partial")) out.push(sec("Error", "", el("div", { className: "errbox", textContent: rec.message })));
+    if (rec.check) {
+      const icons = { pass: "✅", fail: "❌", fixed: "✅", warn: "⚠️", skipped: "⏭" };
+      out.push(sec("Project check", rec.check.ok ? "passed" : "problems found", el("ul", { style: "margin:0 0 0 18px" },
+        ...rec.check.items.map((i) => el("li", {}, el("b", { textContent: icons[i.status] + " " + i.label }),
+          i.details.length ? el("div", { className: "muted", style: "font-size:12px", textContent: i.details.slice(0, 6).join(" · ") }) : "")),
+        ...(rec.check.fixes || []).map((f) => el("li", { className: "muted", textContent: "fixed by Baton: " + f })))));
+    }
     const live = liveSection();
     if (live && liveEvents.some((x) => x.ev.type === "done" && x.ev.historyId === rec.id)) out.push(live);
     if (rec.parentId && rec.changes && (rec.changes.modified.length || rec.changes.added.length)) {

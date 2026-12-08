@@ -48,7 +48,7 @@ test("thinking tokens: reported reasoning_tokens are used; otherwise streamed re
 test("a run records where its tokens went (per call and in total), also in /api/usage", async () => {
   installFetch(({ body }) => {
     if (isPlanner(body)) return reply('{"tasks":[{"title":"Page","targetArtifact":"index.html"},{"title":"Logic","targetArtifact":"app.js"}]}', { prompt_tokens: 300, completion_tokens: 50, total_tokens: 350 });
-    return reply("Here you go:\n```js\n" + "const a = 1;\n".repeat(20) + "```", { prompt_tokens: 800, completion_tokens: 200, total_tokens: 1000, completion_tokens_details: { reasoning_tokens: 40 } });
+    return reply("Here you go:\n```js\n" + "var a = 1;\n".repeat(20) + "```", { prompt_tokens: 800, completion_tokens: 200, total_tokens: 1000, completion_tokens_details: { reasoning_tokens: 40 } });
   });
   const app = buildServer({ history: new FileHistoryStore(mkdtempSync(join(tmpdir(), "baton-bd-"))), store: new InMemoryWorkspaceStore() });
   const out = (await app.inject({ method: "POST", url: "/api/orchestrate", payload: { userPrompt: "build a todo app", keys: { groqApiKey: "g" } } })).json();

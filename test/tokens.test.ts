@@ -45,7 +45,7 @@ test("NVIDIA rescues the user's case: Gemini overloaded + OpenAI out of credit",
   process.env.BATON_OVERLOAD_RETRY_MS = "0";
   installFetch(({ url, body }) => {
     if (isGemini(url)) return new Response('{"error":{"code":503,"message":"high demand","status":"UNAVAILABLE"}}', { status: 503 });
-    if (isNvidia(url)) return isPlanner(body) ? reply(PLAN, usage(300, 60)) : reply("{\"ok\": true}", usage(500, 100));
+    if (isNvidia(url)) return isPlanner(body) ? reply(PLAN, usage(300, 60)) : reply("{}", usage(500, 100));
     return new Response('{"error":{"code":"insufficient_quota","message":"check your plan and billing details"}}', { status: 429 });
   });
   const out = (await buildServer().inject({
@@ -80,9 +80,9 @@ test("missing usage falls back to a ~4 chars/token estimate, flagged as estimate
 test("run totals: per log entry, per provider, overall, and saved to history", async () => {
   let groqCalls = 0;
   installFetch(({ url, body }) => {
-    if (isGemini(url)) return isPlanner(body) ? reply(PLAN, usage(200, 50)) : reply("from gemini", usage(400, 80));
+    if (isGemini(url)) return isPlanner(body) ? reply(PLAN, usage(200, 50)) : reply("var fromGemini = 1;", usage(400, 80));
     groqCalls++;
-    return groqCalls === 1 ? reply("from groq", usage(300, 100)) : new Response("{}", { status: 429 });
+    return groqCalls === 1 ? reply("var fromGroq = 1;", usage(300, 100)) : new Response("{}", { status: 429 });
   });
   const app = buildServer();
   const out = (await app.inject({

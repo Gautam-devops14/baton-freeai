@@ -3,6 +3,7 @@
 // spelled out); a second failure is rejected and never saved, and the next provider is asked.
 
 import { checkArtifact } from "./sanitize.js";
+import { checkSyntax } from "./syntax.js";
 
 const ext = (p: string) => (/\.([a-z0-9]+)$/i.exec(p)?.[1] ?? "").toLowerCase();
 
@@ -49,6 +50,9 @@ export function checkAnimationFile(path: string, content: string): string | unde
 export function evaluateArtifact(path: string, content: string, archetype?: string): string | undefined {
   const basic = checkArtifact(path, content); // empty, JSON.parse, fences, chatter, braces, svg, </html>
   if (basic) return basic;
+  // Real parse (acorn / JSON.parse / inline scripts / SQL cut-off), after every write including edit splices.
+  const syntax = checkSyntax(path, content);
+  if (syntax) return syntax;
   const e = ext(path);
   const structure = e === "html" || e === "htm" ? checkHtmlStructure(content) : undefined;
   if (structure) return structure;

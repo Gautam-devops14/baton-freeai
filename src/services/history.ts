@@ -32,7 +32,9 @@ export interface HistoryRecord {
   parentId?: string;
   conversation?: string[];
   /** Files this run changed vs. added. */
-  changes?: { modified: string[]; added: string[] };
+  changes?: { modified: string[]; added: string[]; removed?: string[] };
+  /** Project check after the build. */
+  check?: OrchestrateResponse["check"];
   /** The plan (decisions + tasks), so a follow-up can keep the project's decisions. */
   plan?: { metadata: BatonWorkspace["metadata"]; tasks: BatonTask[] };
   /** What each step was given, and who wrote each file. */

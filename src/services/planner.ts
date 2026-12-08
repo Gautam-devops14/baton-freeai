@@ -65,7 +65,14 @@ export const HARNESS_CONTRACT = [
   "3. PYTHON_BACKEND_OR_SCRIPT (FastAPI, Flask, CLI, automation): requirements.txt listing every external package; an executable root " +
     "main.py with an if __name__ == \"__main__\": block.",
   "4. DATABASE_DATA (SQL, schemas, migrations): schema.sql (tables and constraints) paired with seed.sql (mock data so queries can be " +
-    "tested immediately).",
+    "tested immediately), both in the same folder (e.g. db/schema.sql and db/seed.sql). Keep seed data small (a few rows per table); " +
+    "split a large seed into several files.",
+  "NODE_BACKEND + SQLite: plan db/database.js that opens the database file and, when it does not exist yet, creates it and runs " +
+    "schema.sql then the seed (db.exec) so `npm install && npm start` works with nothing else. Every route imports the db exactly as " +
+    "database.js exports it.",
+  "AUTH (login, passwords, bcrypt, JWT): NEVER hard-code password hashes in SQL or JSON. Create demo users in JavaScript at startup " +
+    "(db/database.js or a seed script) by hashing the demo password at runtime (bcrypt.hashSync). The README must state the demo " +
+    "login (username/email and password).",
   "5. ANIMATION_WEB (animated explanations, visualizations of how something works, physics or math simulations, educational " +
     "explainer videos, characters moving through a scene, interactive canvas animations): set \"archetype\": \"ANIMATION_WEB\" and plan " +
     "index.html, styles.css and the scene script(s) your design needs (e.g. animation.js), shaped to what the user asked for. " +
@@ -235,6 +242,9 @@ function plannerUserMessage(ws: BatonWorkspace): string {
       .join("\n")}`,
     "## Rules for follow-ups\n" +
       "- Plan ONLY the files that must change or be added for the new request (as few as possible, but all that are needed).\n" +
+      "- To move or rename a file, add \"rename\": [{\"from\": \"<old path>\", \"to\": \"<new path>\"}] (Baton moves it; do not plan it as " +
+      "a new file unless its content must change too). To remove files, add \"delete\": [\"<path>\"]. A plan may have only these and no tasks.\n" +
+      "- Never hard-code password hashes; SQLite projects create and seed their DB on first start.\n" +
       "- To change an existing file, use its exact existing path and list in \"uses\" the files it must stay consistent with.\n" +
       "- Keep the project's existing language, framework and structure.",
   ].join("\n\n");
@@ -330,6 +340,9 @@ export interface ParsedPlan {
   intent?: "EDIT_CURRENT" | "NEW_PROJECT" | "QUESTION";
   /** Files the planner listed beyond the safety guard (not built). */
   dropped?: string[];
+  /** Follow-ups: files to move (Baton moves them, no model call) and files to remove. */
+  renames?: Array<{ from: string; to: string }>;
+  deletes?: string[];
 }
 
 export function parsePlan(text: string): ParsedPlan {
@@ -355,13 +368,15 @@ export function parsePlan(text: string): ParsedPlan {
   if (Array.isArray(need) && !(rawTasks && rawTasks.length)) {
     return { metadata: {}, tasks: [], needFiles: need.filter((p): p is string => typeof p === "string") };
   }
-  if (!rawTasks) throw new Error("planner reply has no tasks array");
+  const ops = parseFileOps(data);
+  const hasOps = Boolean(ops.renames?.length || ops.deletes?.length);
+  if (!rawTasks && !hasOps) throw new Error("planner reply has no tasks array");
   const seen = new Set<string>();
   const tasks: BatonTask[] = [];
   const dropped: string[] = [];
   const limit = maxTasks();
   const declared = intent === "EDIT_CURRENT" || intent === "QUESTION" ? intent : undefined;
-  for (const raw of rawTasks) {
+  for (const raw of rawTasks ?? []) {
     if (!raw || typeof raw !== "object") continue;
     const t = raw as Record<string, unknown>;
     const rawPath = firstString(t, PATH_KEYS);
@@ -382,10 +397,97 @@ export function parsePlan(text: string): ParsedPlan {
       .filter((u): u is string => Boolean(u) && u !== path);
     tasks.push({ id: tasks.length + 1, title, targetArtifact: path, status: "pending", ...(uses?.length ? { uses } : {}) });
   }
-  if (tasks.length < MIN_ACCEPTED_TASKS) {
+  if (tasks.length < MIN_ACCEPTED_TASKS && !hasOps) {
     throw new Error("planner produced no usable tasks (each needs a file path)");
   }
-  return { ...(declared ? { intent: declared } : {}),  metadata, tasks, ...(dropped.length ? { dropped } : {}) };
+  return { ...(declared ? { intent: declared } : {}), metadata, tasks, ...(dropped.length ? { dropped } : {}), ...ops };
+}
+
+/** "rename": [{"from","to"}] (also "move"/"renames") and "delete": ["path"] (also "remove"/"deletes"). */
+function parseFileOps(data: Record<string, unknown>): Pick<ParsedPlan, "renames" | "deletes"> {
+  const list = (keys: string[]) => keys.map((k) => data[k]).find(Array.isArray) as unknown[] | undefined;
+  const renames: Array<{ from: string; to: string }> = [];
+  for (const r of list(["rename", "renames", "move", "moves"]) ?? []) {
+    if (!r || typeof r !== "object") continue;
+    const o = r as Record<string, unknown>;
+    const from = typeof (o.from ?? o.old ?? o.source) === "string" ? safeArtifactPath(String(o.from ?? o.old ?? o.source)) : null;
+    const to = typeof (o.to ?? o.new ?? o.target) === "string" ? safeArtifactPath(String(o.to ?? o.new ?? o.target)) : null;
+    if (from && to && from !== to) renames.push({ from, to });
+  }
+  const deletes = (list(["delete", "deletes", "remove", "removes"]) ?? [])
+    .filter((d): d is string => typeof d === "string")
+    .map((d) => safeArtifactPath(d))
+    .filter((d): d is string => Boolean(d));
+  return { ...(renames.length ? { renames } : {}), ...(deletes.length ? { deletes } : {}) };
+}
+
+/**
+ * Apply a plan's renames and deletes to the project (no model call). A planned task aimed at a rename's old path is
+ * moved to the new path; tasks for deleted files are dropped. Returns what happened, for the log.
+ */
+export function applyFileOps(ws: Pick<BatonWorkspace, "artifacts" | "artifactOrigins" | "tasks">, plan: Pick<ParsedPlan, "renames" | "deletes">): string[] {
+  const notes: string[] = [];
+  for (const { from, to } of plan.renames ?? []) {
+    if (ws.artifacts[from] === undefined) continue;
+    if (ws.artifacts[to] !== undefined) {
+      notes.push(`did not rename ${from}: ${to} already exists`);
+      continue;
+    }
+    ws.artifacts[to] = ws.artifacts[from];
+    delete ws.artifacts[from];
+    if (ws.artifactOrigins?.[from]) {
+      ws.artifactOrigins[to] = ws.artifactOrigins[from];
+      delete ws.artifactOrigins[from];
+    }
+    for (const t of ws.tasks) {
+      if (t.targetArtifact === from) t.targetArtifact = to;
+      if (t.uses) t.uses = t.uses.map((u) => (u === from ? to : u));
+    }
+    notes.push(`renamed ${from} → ${to}`);
+  }
+  const gone = new Set<string>();
+  for (const p of plan.deletes ?? []) {
+    if (ws.artifacts[p] === undefined) continue;
+    delete ws.artifacts[p];
+    if (ws.artifactOrigins) delete ws.artifactOrigins[p];
+    gone.add(p);
+    notes.push(`deleted ${p}`);
+  }
+  if (gone.size) {
+    ws.tasks = ws.tasks.filter((t) => !gone.has(t.targetArtifact));
+    for (const t of ws.tasks) if (t.uses) t.uses = t.uses.filter((u) => !gone.has(u));
+  }
+  // A task list with the same file twice (a rename onto a planned path) keeps the first.
+  const seen = new Set<string>();
+  ws.tasks = ws.tasks.filter((t) => (seen.has(t.targetArtifact) ? false : (seen.add(t.targetArtifact), true)));
+  ws.tasks.forEach((t, i) => (t.id = i + 1));
+  return notes;
+}
+
+// Library names that look like files ("chart.js", "three.js") are not files the user asked for.
+const LIBRARY_FILE = /^(chart|node|vue|three|d3|express|next|nuxt|react|preact|p5|anime|moment|day|socket|alpine|ember|backbone|angular|svelte|nest|deno|bun|leaflet|pixi|matter|tone|paper|fabric|phaser|babylon|brain|ml5|hammer|lodash|underscore|jquery|highlight|marked|mathjax|katex|plotly|echarts|handlebars|mustache|ejs|pug|knockout|meteor|electron|solid|qwik|astro|remix|gatsby|vite|webpack|rollup|parcel|immutable|rx|mocha|jest|cypress|playwright|puppeteer|axios|socket\.io)\.js$/i;
+const FILE_TOKEN = /(?:^|[\s"'`(\[,:])((?:[\w-]+\/)*[\w-]+(?:\.[\w-]+)*\.(?:js|mjs|cjs|ts|tsx|jsx|json|html?|css|scss|sql|py|md|txt|csv|svg|yml|yaml|env\.example))(?=$|[\s"'`),.;:\]!?])/gi;
+
+/** File paths the user named in the request ("build server.js, routes/students.js and public/index.html"). */
+export function explicitFiles(prompt: string): string[] {
+  const out = new Set<string>();
+  for (const m of prompt.matchAll(FILE_TOKEN)) {
+    const p = m[1].replace(/^\.\//, "");
+    if (/^https?/i.test(p) || (!p.includes("/") && LIBRARY_FILE.test(p))) continue;
+    if (/^\d+(\.\d+)+/.test(p)) continue; // version numbers
+    const safe = safeArtifactPath(p);
+    if (safe) out.add(safe);
+  }
+  return [...out];
+}
+
+/** Files the user named that the plan left out (matched by path, or by name when the plan put it in a folder). */
+export function missingExplicitFiles(prompt: string, ws: Pick<BatonWorkspace, "tasks" | "artifacts">, skip: string[] = []): string[] {
+  const planned = [...ws.tasks.map((t) => t.targetArtifact), ...Object.keys(ws.artifacts), ...skip];
+  const base = (p: string) => p.split("/").pop()!;
+  return explicitFiles(prompt).filter((f) =>
+    !planned.some((p) => p === f || p.endsWith(`/${f}`) || (!f.includes("/") && base(p) === f) || (f.includes("/") && f.endsWith(`/${p}`) && !p.includes("/"))),
+  );
 }
 
 const ext = (p: string) => (/\.([a-z0-9]+)$/i.exec(p)?.[1] ?? "").toLowerCase();
@@ -492,10 +594,25 @@ export function ensureHarness(ws: Pick<BatonWorkspace, "tasks" | "artifacts" | "
     }
   }
 
-  // DATABASE_DATA: schema.sql paired with seed.sql.
+  // DATABASE_DATA: schema.sql paired with seed.sql, in the same folder (db/schema.sql + db/seed.sql).
   if (sqlFiles.length || /\bDATABASE_DATA\b/.test(decisions)) {
-    if (!have.has("schema.sql")) insert({ title: "schema.sql: table definitions and constraints", targetArtifact: "schema.sql" }, 0);
-    if (!have.has("seed.sql")) insert({ title: "seed.sql: sample mock data so queries can be tested immediately", targetArtifact: "seed.sql", uses: ["schema.sql"] }, ws.tasks.findIndex((t) => t.targetArtifact === "schema.sql") + 1);
+    const find = (re: RegExp) => [...have].find((p) => re.test(p));
+    const dir = sqlFiles.map((p) => /^((?:[\w-]+\/)*(?:db|database|sql|data)\/)/i.exec(p)?.[1]).find(Boolean) ?? "";
+    let schema = find(/(^|\/)(schema|init|tables|create)[\w-]*\.sql$/i);
+    if (!schema) {
+      schema = `${dir}schema.sql`;
+      insert({ title: `${schema}: table definitions and constraints`, targetArtifact: schema }, 0);
+    }
+    if (!find(/(^|\/)(seed|data|sample|mock|fixtures?)[\w-]*\.sql$/i)) {
+      const seed = `${schema.match(/^(.*\/)/)?.[1] ?? ""}seed.sql`;
+      insert({ title: `${seed}: a few rows of sample data so queries can be tested immediately`, targetArtifact: seed, uses: [schema] }, ws.tasks.findIndex((t) => t.targetArtifact === schema) + 1);
+    }
+    // NODE_BACKEND + SQLite: something must create and seed the DB on first start.
+    if (nodeBackend && /sqlite/i.test(decisions + " " + (ws.userPrompt ?? "")) && !find(/(^|\/)(db|database)(\/(index|init|database|db|setup))?\.(c|m)?js$|(^|\/)(init-?db|setup-?db|db-?init|seed)\.(c|m)?js$/i)) {
+      const sqls = [...have].filter((p) => ext(p) === "sql");
+      const at = Math.max(...sqls.map((p) => ws.tasks.findIndex((t) => t.targetArtifact === p))) + 1;
+      insert({ title: "db/database.js: open the SQLite file; if it does not exist yet, create it and run the schema then the seed (db.exec), then export the db", targetArtifact: "db/database.js", uses: sqls }, at);
+    }
   }
 
   // CLIENT_WEB: styles or browser scripts but no page to open.
@@ -607,9 +724,17 @@ export async function planWorkspace(ws: BatonWorkspace, allTargets: ProviderTarg
         }
         ws.metadata = { ...ws.metadata, ...plan.metadata };
         ws.tasks = plan.tasks;
+        const ops = applyFileOps(ws, plan);
+        // Files the user named that the plan forgot: add them (not ones being deleted or renamed away).
+        const skip = [...(plan.deletes ?? []), ...(plan.renames ?? []).map((r) => r.from)];
+        const forgot = ws.taskType === "code" ? missingExplicitFiles(ws.userPrompt, ws, skip).slice(0, Math.max(0, maxTasks() - ws.tasks.length)) : [];
+        for (const f of forgot) ws.tasks.push({ id: ws.tasks.length + 1, title: `${f} (named in your request)`, targetArtifact: f, status: "pending" });
         const harness = ws.taskType === "code" ? ensureHarness(ws) : [];
+        plan.tasks = ws.tasks;
         ws.emit?.({ type: "plan", tasks: plan.tasks.map((t) => ({ id: t.id, targetArtifact: t.targetArtifact, title: t.title })) });
         log(ws, 0, "plan", { ...target, model: result.model }, `Project decomposed into ${plan.tasks.length} milestone${plan.tasks.length === 1 ? "" : "s"}`, result.usage);
+        if (ops.length) log(ws, 0, "plan", { provider: "baton", model: "file-ops" }, ops.join("; "));
+        if (forgot.length) log(ws, 0, "plan", { provider: "baton", model: "guard" }, `added file${forgot.length === 1 ? "" : "s"} you named that the plan missed: ${forgot.join(", ")}`);
         if (harness.length) {
           log(ws, 0, "plan", { provider: "baton", model: "harness" }, `added missing harness file${harness.length === 1 ? "" : "s"} so the project runs: ${harness.join(", ")}`);
         }
