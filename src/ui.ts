@@ -1275,7 +1275,33 @@ export const UI_HTML = /* html */ `<!doctype html>
     loadUsage();
     if (debugOpen && debugTab !== "run") renderDebug();
     if (stopped) toast("Stopped. Finished files are kept.");
+    else playDing(data.status !== "error" && data.status !== "failed");
     $("prompt").focus();
+  }
+
+  // A short "ting" when Baton has answered (made with Web Audio, no sound file). A lower tone if it failed.
+  let audioCtx = null;
+  function playDing(ok) {
+    try {
+      if (store.get("baton.sound") === "off") return;
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const ctx = audioCtx;
+      if (ctx.state === "suspended") ctx.resume();
+      const notes = ok ? [1318.5, 1760] : [440, 330];
+      notes.forEach((freq, i) => {
+        const t = ctx.currentTime + i * 0.12;
+        const osc = ctx.createOscillator();
+        const gain = ctx.createGain();
+        osc.type = "sine";
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.0001, t);
+        gain.gain.exponentialRampToValueAtTime(0.25, t + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, t + 0.6);
+        osc.connect(gain).connect(ctx.destination);
+        osc.start(t);
+        osc.stop(t + 0.65);
+      });
+    } catch {}
   }
 
   // ===================== Token usage (sidebar) =====================
